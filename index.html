@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="uz" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Danat Pin — Asosiy Panel</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-canvas: #080c14;
+      --bg-card-top: rgba(20, 30, 50, 0.88);
+      --bg-card-bot: rgba(13, 20, 34, 0.92);
+      --border-subtle: rgba(56, 189, 248, 0.14);
+      --nav-bg: rgba(14, 21, 36, 0.92);
+      --pill-bg: rgba(42, 171, 238, 0.16);
+      --tg-blue: #2aabee;
+      --tg-blue-bright: #38bdf8;
+      --text-primary: #f8fafc;
+      --text-muted: #8b9bb4;
+      --scrim-color: rgba(8, 12, 20, 0.96);
+
+      /* Splash variables */
+      --bg: #050506;
+      --ink: #ece7da;
+      --gold: #e8c36a;
+      --d: clamp(120px, 32vw, 160px);
+    }
+    body.light-theme {
+      --bg-canvas: #f2f5fa;
+      --bg-card-top: rgba(255, 255, 255, 0.96);
+      --bg-card-bot: rgba(248, 250, 252, 0.98);
+      --border-subtle: rgba(15, 23, 42, 0.1);
+      --nav-bg: rgba(255, 255, 255, 0.94);
+      --pill-bg: rgba(2, 132, 199, 0.14);
+      --tg-blue: #0284c7;
+      --tg-blue-bright: #0284c7;
+      --text-primary: #0f172a;
+      --text-muted: #64748b;
+      --scrim-color: rgba(242, 245, 250, 0.96);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100dvh;
+      background-color: var(--bg-canvas);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--text-primary); overflow-x: hidden;
+    }
+
+    /* ========================================================
+       KIRISH (SPLASH) ANIMATSIYASI
+       ======================================================== */
+    #splashSnow {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 95;
+    }
+    .splash {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(ellipse at 50% 45%, #14120d 0%, #070708 48%, var(--bg) 100%);
+      color: var(--ink);
+      z-index: 96;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    .splash.hidden-splash {
+      display: none;
+    }
+    .stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 26px;
+    }
+    .area {
+      position: relative;
+      width: var(--d);
+      height: var(--d);
+      perspective: 700px;
+    }
+    .drop, .sway, .coin {
+      position: absolute;
+      inset: 0;
+      transform-style: preserve-3d;
+    }
+    .drop { transform: translateY(-75vh); }
+    .coin { transform: rotateX(16deg); }
+    .face {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      backface-visibility: hidden;
+    }
+    .front { transform: translateZ(5.5px); }
+    .back { transform: rotateY(180deg) translateZ(5.5px); }
+    .slice { position: absolute; inset: 0; border-radius: 50%; }
+    .pool {
+      position: absolute;
+      left: 50%;
+      bottom: -26px;
+      width: calc(var(--d) * 2.6);
+      height: calc(var(--d) * .5);
+      transform: translateX(-50%);
+      background: radial-gradient(ellipse, rgba(232, 195, 106, .28), transparent 68%);
+      opacity: 0;
+    }
+    .ring {
+      position: absolute;
+      left: 50%;
+      bottom: -6px;
+      width: var(--d);
+      height: calc(var(--d) * .26);
+      border: 1px solid rgba(232, 195, 106, .55);
+      border-radius: 50%;
+      transform: translateX(-50%) scale(.3);
+      opacity: 0;
+    }
+    .splash .t {
+      margin: 0;
+      font-size: clamp(22px, 6vw, 30px);
+      font-weight: 600;
+      letter-spacing: .42em;
+      margin-right: -.42em;
+      color: var(--ink);
+    }
+    .splash .t span {
+      display: inline-block;
+      opacity: 0;
+      transform: translateY(10px);
+      filter: blur(4px);
+    }
+    .splash .sub {
+      margin: -12px 0 0;
+      font-size: 13px;
+      letter-spacing: .04em;
+      color: var(--ink);
+      opacity: 0;
+    }
+    .splash .bar {
+      width: 110px;
+      height: 2px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, .08);
+      overflow: hidden;
+      opacity: 0;
+    }
+    .splash .bar i {
+      display: block;
+      height: 100%;
+      background: linear-gradient(90deg, #b8892e, #f0d07a);
+      transform: scaleX(0);
+      transform-origin: left;
+    }
+
+    .go .drop { animation: drop 1.3s .3s both; }
+    .go .coin { animation: spin 1.5s .3s cubic-bezier(.15, .65, .25, 1) both; }
+    .go .sway { animation: sway 5s 1.8s ease-in-out infinite; }
+    .go .pool { animation: pool 1s 1.05s ease-out forwards; }
+    .go .r1 { animation: ring 1.1s 1s ease-out; }
+    .go .r2 { animation: ring 1.1s 1.15s ease-out; }
+    .go .t span { animation: up .6s calc(1.5s + var(--i) * .07s) ease-out forwards; }
+    .go .sub { animation: fade .7s 2s forwards; }
+    .go .bar { animation: show .3s 2.2s forwards; }
+    .go .bar i { animation: fill .9s 2.3s ease-in-out forwards; }
+    .go .splash { animation: out .5s 3.4s ease-in forwards; }
+
+    @keyframes drop {
+      0% { transform: translateY(-75vh); animation-timing-function: cubic-bezier(.55, 0, .85, .45); }
+      58% { transform: translateY(0); animation-timing-function: cubic-bezier(.2, .6, .4, 1); }
+      74% { transform: translateY(-26px); animation-timing-function: cubic-bezier(.55, 0, .85, .45); }
+      88% { transform: translateY(0); animation-timing-function: ease-out; }
+      94% { transform: translateY(-6px); }
+      100% { transform: translateY(0); }
+    }
+    @keyframes spin {
+      from { transform: rotateX(16deg) rotateY(0); }
+      to { transform: rotateX(8deg) rotateY(1440deg); }
+    }
+    @keyframes sway {
+      0%, 100% { transform: rotateY(0); }
+      25% { transform: rotateY(12deg); }
+      75% { transform: rotateY(-12deg); }
+    }
+    @keyframes pool { to { opacity: 1; } }
+    @keyframes ring {
+      0% { opacity: .6; transform: translateX(-50%) scale(.3); }
+      100% { opacity: 0; transform: translateX(-50%) scale(3.4); }
+    }
+    @keyframes up { to { opacity: 1; transform: none; filter: none; } }
+    @keyframes fade { to { opacity: .6; } }
+    @keyframes show { to { opacity: 1; } }
+    @keyframes fill { to { transform: scaleX(1); } }
+    @keyframes out { to { opacity: 0; transform: scale(1.04); visibility: hidden; } }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; }
+    }
+
+    /* ========================================================
+       ASOSIY ILOVA DIZAYNI
+       ======================================================== */
+    #snowCanvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 45; }
+    .app-shell { position: relative; z-index: 1; width: 100%; max-width: 440px; margin: 0 auto; padding: 14px 14px 104px 14px; }
+    .glass-card {
+      background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bot) 100%);
+      border: 1px solid var(--border-subtle);
+      box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.35);
+    }
+    .btn-tg-glow {
+      background: linear-gradient(135deg, #2aabee 0%, #0284c7 100%);
+      box-shadow: 0 6px 18px -2px rgba(42, 171, 238, 0.45);
+    }
+    .btn-indigo-action {
+      background: linear-gradient(135deg, #4f46e5 0%, #3730a3 100%);
+      box-shadow: 0 6px 18px -4px rgba(79, 70, 229, 0.5);
+    }
+    .quick-btn { background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bot) 100%); border: 1px solid var(--border-subtle); }
+    .promo-banner { position: relative; border-radius: 16px; overflow: hidden; min-height: 82px; border: 1px solid rgba(56, 189, 248, 0.25); cursor: pointer; }
+    .banner-slide { display: none; }
+    .banner-slide.active-slide { display: block; }
+    .game-card { display: flex; flex-direction: column; align-items: center; cursor: pointer; }
+    .game-thumb { position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,0.09); }
+    .tab-view { display: none; }
+    .tab-view.active-view { display: block; }
+    .topup-step { display: none; }
+    .topup-step.active-step { display: block; }
+    .preset-btn.selected { border-color: #38bdf8 !important; background: rgba(42, 171, 238, 0.18) !important; }
+    .method-row-card { background: linear-gradient(180deg, var(--bg-card-top) 0%, var(--bg-card-bot) 100%); border: 1px solid var(--border-subtle); }
+    .nav-wrapper { position: fixed; bottom: max(12px, env(safe-area-inset-bottom, 12px)); left: 50%; transform: translateX(-50%); width: calc(100% - 26px); max-width: 392px; z-index: 42; }
+    .bottom-nav { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); align-items: center; padding: 5px; border-radius: 9999px; background: var(--nav-bg); backdrop-filter: blur(22px); border: 1px solid var(--border-subtle); }
+    .active-pill { position: absolute; top: 5px; left: 5px; height: calc(100% - 10px); width: calc((100% - 10px) / 4); border-radius: 9999px; background: var(--pill-bg); pointer-events: none; z-index: 1; transition: transform 0.4s ease; }
+    .nav-item { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 50px; border: none; background: transparent; color: var(--text-muted); cursor: pointer; }
+    .nav-item.active { color: var(--tg-blue-bright); font-weight: 700; }
+    .nav-label { font-size: 10.5px; }
+    .toast-banner { position: fixed; top: 14px; left: 50%; transform: translateX(-50%) translateY(-80px); z-index: 70; background: #0f172a; border: 1px solid rgba(56, 189, 248, 0.4); color: #f8fafc; padding: 9px 16px; border-radius: 9999px; font-size: 12px; font-weight: 600; transition: transform 0.3s ease, opacity 0.25s ease; opacity: 0; pointer-events: none; }
+    .toast-banner.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+    .full-overlay { position: fixed; inset: 0; background: var(--bg-canvas); z-index: 44; display: none; overflow-y: auto; padding: 14px 14px 36px 14px; }
+    .full-overlay.open { display: block; }
+  </style>
+</head>
+<body id="root">
+  <!-- Tanga gradatsiyalari -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <radialGradient id="cg" cx=".35" cy=".3" r=".85">
+        <stop offset="0" stop-color="#f4dc98"/>
+        <stop offset=".55" stop-color="#d9b05a"/>
+        <stop offset=".9" stop-color="#b0822c"/>
+        <stop offset="1" stop-color="#8d6420"/>
+      </radialGradient>
+      <linearGradient id="ch" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#f9e6a8"/>
+        <stop offset="1" stop-color="#c99a3c"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <!-- KIRISH (SPLASH) QATLAMI -->
+  <canvas id="splashSnow"></canvas>
+  <main class="splash" aria-label="Kirish animatsiyasi">
+    <div class="stage">
+      <div class="area">
+        <div class="pool"></div>
+        <div class="ring r1"></div>
+        <div class="ring r2"></div>
+        <div class="drop">
+          <div class="sway">
+            <div class="coin" id="coin"></div>
+          </div>
+        </div>
+      </div>
+      <h1 class="t" aria-label="Donat">
+        <span style="--i:0">D</span><span style="--i:1">O</span><span style="--i:2">N</span><span style="--i:3">A</span><span style="--i:4">T</span>
+      </h1>
+      <p class="sub">Qoʻllab-quvvatlash — bir bosishda</p>
+      <div class="bar"><i></i></div>
+    </div>
+  </main>
+
+  <!-- ASOSIY ILOVA -->
+  <canvas id="snowCanvas"></canvas>
+  <audio id="bgMusicPlayer" loop></audio>
+  <div id="toastBanner" class="toast-banner"></div>
+
+  <div class="app-shell">
+    <!-- TAB 0: ASOSIY -->
+    <div id="view-0" class="tab-view active-view space-y-3">
+      <header class="flex items-center justify-between pt-0.5">
+        <div class="flex items-center gap-3">
+          <div class="w-11 h-11 rounded-full bg-[#0f172a] border border-sky-400/40 flex items-center justify-center font-black text-sky-400">Z</div>
+          <div>
+            <p class="text-[12px] text-[#8b9bb4]">Salom 👋</p>
+            <h1 id="displayUsername" class="text-[16px] font-extrabold text-white">zohir</h1>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button id="musicToggleBtn" type="button" class="h-9 px-3 rounded-full glass-card text-[11.5px] font-bold text-[#38bdf8] cursor-pointer">
+            🎵 <span id="musicStateText">Musiqa</span>
+          </button>
+          <button id="themeToggleBtn" type="button" class="w-9 h-9 rounded-full glass-card flex items-center justify-center cursor-pointer">🌙</button>
+        </div>
+      </header>
+
+      <section class="glass-card rounded-[20px] p-3.5 flex items-center justify-between">
+        <div>
+          <div class="text-[10.5px] font-bold uppercase text-[#8b9bb4]">BALANS</div>
+          <div class="flex items-baseline gap-1.5 mt-0.5">
+            <span id="balanceAmount" class="text-[22px] font-extrabold text-white">0</span>
+            <span class="text-[12.5px] text-[#8b9bb4]">so'm</span>
+          </div>
+        </div>
+        <button id="topupQuickBtn" type="button" class="btn-tg-glow h-10 px-4 rounded-full text-white text-[13px] font-bold cursor-pointer">+ To'ldirish</button>
+      </section>
+
+      <section class="grid grid-cols-2 gap-2.5">
+        <button id="homePromoJumpBtn" type="button" class="quick-btn h-11 px-3.5 rounded-[15px] text-[13px] font-semibold text-white text-left cursor-pointer">🎟 Do'st / Bonus</button>
+        <button id="openAdminDmBtn" type="button" class="quick-btn h-11 px-3.5 rounded-[15px] text-[13px] font-semibold text-white text-left cursor-pointer">🎧 Admin</button>
+      </section>
+
+      <!-- 3 Banners -->
+      <section id="homePromoBanner" class="promo-banner p-2.5">
+        <div id="bannerSlidesContainer"></div>
+      </section>
+
+      <!-- Games (Empty until added in /admin) -->
+      <section class="pt-0.5">
+        <div class="flex items-center justify-between mb-2.5 px-0.5">
+          <h2 class="text-[16px] font-bold text-white">O'yinlar</h2>
+          <span id="gamesCountLabel" class="text-[11.5px] text-[#8b9bb4]">0 ta</span>
+        </div>
+        <div id="gamesEmptyBox" class="glass-card rounded-[18px] p-5 text-center">
+          <div class="text-[13px] font-bold text-white">Hozircha o'yinlar qo'shilmagan</div>
+          <div class="text-[11.5px] text-[#8b9bb4] mt-1">Botda /admin buyrug'i orqali o'yin qo'shing.</div>
+        </div>
+        <div id="gamesGrid" class="grid grid-cols-4 gap-x-2.5 gap-y-3.5 hidden"></div>
+      </section>
+    </div>
+
+    <!-- TAB 1: TO'LDIRISH (KARTA + BANKOMAT + P2P) -->
+    <div id="view-1" class="tab-view space-y-3.5">
+      <div class="flex items-center justify-between pt-0.5">
+        <button id="topupBackBtn" type="button" class="text-[14px] font-bold text-white cursor-pointer">← Orqaga</button>
+        <span id="topupStepBadge" class="text-[11px] text-[#8b9bb4]">1 / 3</span>
+      </div>
+      <h2 class="text-[18px] font-extrabold text-white">Balans to'ldirish</h2>
+
+      <div id="topupStep1" class="topup-step active-step space-y-3">
+        <div class="grid grid-cols-2 gap-3">
+          <button id="selectCardMethodBtn" type="button" aria-label="Karta" class="method-row-card rounded-[20px] p-4 flex items-center justify-center min-h-[132px] cursor-pointer overflow-hidden">
+            <img id="cardMethodImg" src="" alt="Karta" class="hidden w-full h-24 object-cover rounded-xl" />
+            <span id="cardMethodFallback" class="text-2xl font-black text-sky-400">💳</span>
+          </button>
+
+          <button id="selectAtmMethodBtn" type="button" aria-label="Bankomat" class="method-row-card rounded-[20px] p-4 flex items-center justify-center min-h-[132px] cursor-pointer overflow-hidden">
+            <img id="atmMethodImg" src="" alt="Bankomat" class="hidden w-full h-24 object-cover rounded-xl" />
+            <span id="atmMethodFallback" class="text-2xl font-black text-amber-300">🏧</span>
+          </button>
+        </div>
+
+        <button id="selectP2pMethodBtn" type="button" class="hidden method-row-card w-full rounded-[18px] p-3.5 text-left text-[13.5px] font-extrabold text-sky-300 cursor-pointer">
+          🔄 P2P to'lov
+        </button>
+      </div>
+
+      <div id="topupStep2" class="topup-step space-y-3.5">
+        <div class="grid grid-cols-2 gap-2.5">
+          <button type="button" data-preset="1000" class="preset-btn glass-card h-12 rounded-[16px] text-[15px] font-extrabold text-white cursor-pointer">1 000</button>
+          <button type="button" data-preset="10000" class="preset-btn glass-card h-12 rounded-[16px] text-[15px] font-extrabold text-white cursor-pointer">10 000</button>
+          <button type="button" data-preset="25000" class="preset-btn glass-card h-12 rounded-[16px] text-[15px] font-extrabold text-white cursor-pointer">25 000</button>
+          <button type="button" data-preset="50000" class="preset-btn glass-card h-12 rounded-[16px] text-[15px] font-extrabold text-white cursor-pointer">50 000</button>
+        </div>
+        <div class="glass-card rounded-[18px] p-3.5">
+          <label class="block text-[10.5px] font-bold uppercase text-[#8b9bb4]">MIQDOR (SO'M)</label>
+          <input id="amountInput" type="number" min="1000" step="100" placeholder="0" class="w-full bg-transparent text-[26px] font-black text-white outline-none mt-1" />
+        </div>
+        <button id="proceedAmountBtn" type="button" class="btn-tg-glow w-full h-12 rounded-[16px] text-white text-[14px] font-extrabold cursor-pointer">Davom etish</button>
+      </div>
+
+      <!-- Karta / P2P Step -->
+      <div id="topupStep3Card" class="topup-step space-y-3">
+        <div class="glass-card rounded-[18px] p-4">
+          <div class="text-[11.5px] text-[#8b9bb4]">Summa</div>
+          <div id="cardPayAmountDisplay" class="text-[24px] font-black text-white mt-1">1 000 so'm</div>
+          <div id="targetCardNumber" class="text-[17px] font-extrabold text-sky-300 mt-2 font-mono">8600 1204 5589 7710</div>
+          <div id="targetCardHolder" class="text-[13px] font-bold text-white mt-1">Zohir Q</div>
+        </div>
+        <div class="rounded-[18px] bg-amber-400/12 border border-amber-400/40 p-3.5 space-y-1.5">
+          <p class="text-[12px] font-bold text-amber-300">1. Belgilangan summani tashlang 1 so'm kam ham emas!</p>
+          <p class="text-[12px] font-bold text-amber-300">2. Noto'g'ri tashlagan summaga admin javobgar emas!</p>
+          <p class="text-[12px] font-bold text-amber-300">3. Noto'g'ri summa avto tasdiqlanmaydi!</p>
+        </div>
+        <button id="checkP2pPaymentBtn" type="button" class="btn-tg-glow w-full h-12 rounded-[16px] text-white text-[13.5px] font-extrabold cursor-pointer">To'lovni tasdiqlash</button>
+      </div>
+
+      <!-- Bankomat Step -->
+      <div id="topupStep3Atm" class="topup-step space-y-3">
+        <div class="glass-card rounded-[18px] p-4 space-y-3">
+          <div id="atmPayAmountDisplay" class="text-[22px] font-black text-white">1 000 so'm</div>
+          <input id="receiptFileInput" type="file" accept="image/*,.pdf" class="hidden" />
+          <button id="uploadReceiptBtn" type="button" class="w-full h-11 rounded-[14px] glass-card border border-sky-400/30 text-white text-[13px] font-bold cursor-pointer">Chekni tanlash</button>
+          <div id="selectedReceiptInfo" class="hidden text-[11.5px] text-emerald-300 truncate"></div>
+          <button id="submitAtmReceiptBtn" type="button" class="btn-tg-glow w-full h-12 rounded-[15px] text-white text-[13.5px] font-extrabold cursor-pointer">Yuborish</button>
+        </div>
+        <div class="rounded-[18px] bg-amber-400/12 border border-amber-400/40 p-3.5 space-y-1.5">
+          <p class="text-[12px] font-bold text-amber-300">1. Komissiyani hisoblab tashlang</p>
+          <p class="text-[12px] font-bold text-amber-300">2. Sal kam bo'lsa hech narsa bo'lmaydi, muhimi soxta bo'lmasin!</p>
+          <p class="text-[12px] font-bold text-amber-300">3. Chek soxtaligi bo'linadi!</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: BUYURTMALAR -->
+    <div id="view-2" class="tab-view space-y-3.5">
+      <h2 class="text-[18px] font-extrabold text-white">Buyurtmalar</h2>
+      <div id="ordersListContainer" class="space-y-2.5"></div>
+    </div>
+
+    <!-- TAB 3: PROFIL (+300 SO'M DO'ST TAKLIF) -->
+    <div id="view-3" class="tab-view space-y-3.5">
+      <section class="glass-card rounded-[22px] p-4 space-y-3">
+        <div class="text-center">
+          <h2 id="profNameText" class="text-[18px] font-extrabold text-white">zohir</h2>
+          <div id="profMetaText" class="text-[11.5px] text-[#8b9bb4]">@x7fan · ID: 7651404790</div>
+        </div>
+        <div class="glass-card rounded-[18px] p-3.5 flex items-center justify-between">
+          <div>
+            <div class="text-[10.5px] font-bold text-[#8b9bb4]">BALANS</div>
+            <div id="profileBalanceAmount" class="text-[22px] font-extrabold text-white">0 so'm</div>
+          </div>
+          <button id="profileTopupBtn" type="button" class="btn-tg-glow h-10 px-4 rounded-2xl text-white text-[13px] font-bold cursor-pointer">+ To'ldirish</button>
+        </div>
+      </section>
+
+      <section class="glass-card rounded-[20px] p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <div class="text-[14px] font-extrabold text-white">Do'st taklif qilish</div>
+          <span class="px-2.5 py-1 rounded-full bg-emerald-400/15 text-emerald-300 text-[11px] font-extrabold">+300 so'm</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="glass-card rounded-2xl p-3">
+            <div class="text-[10px] text-[#8b9bb4]">Taklif qilinganlar</div>
+            <div id="refInvitedCount" class="text-[18px] font-black text-white">0 ta</div>
+          </div>
+          <div class="glass-card rounded-2xl p-3">
+            <div class="text-[10px] text-[#8b9bb4]">Bonus</div>
+            <div id="refEarnedTotal" class="text-[18px] font-black text-emerald-300">0 so'm</div>
+          </div>
+        </div>
+        <div id="refLinkBox" class="glass-card rounded-xl p-2.5 text-[11.5px] font-mono text-[#38bdf8] truncate"></div>
+        <button id="copyProRefBtn" type="button" class="btn-tg-glow w-full h-10 rounded-xl text-white text-[12px] font-extrabold cursor-pointer">Havolani nusxalash</button>
+      </section>
+    </div>
+  </div>
+
+  <!-- GAME DETAIL OVERLAY -->
+  <div id="gameDetailOverlay" class="full-overlay">
+    <div class="max-w-[420px] mx-auto space-y-3.5">
+      <div class="flex items-center justify-between">
+        <button id="closeGameDetailBtn" type="button" class="text-[14px] font-bold text-white cursor-pointer">← Orqaga</button>
+        <span id="detailBalanceText" class="px-3 py-1.5 rounded-full glass-card text-[12.5px] font-extrabold text-white">0 so'm</span>
+      </div>
+      <div class="glass-card rounded-[20px] p-3.5 flex items-center gap-3">
+        <img id="detailGameImg" src="" alt="" class="hidden w-14 h-14 rounded-2xl object-cover" />
+        <div>
+          <h2 id="detailGameName" class="text-[17px] font-black text-white"></h2>
+          <div id="detailGameCurrency" class="text-[12px] text-[#8b9bb4]"></div>
+        </div>
+      </div>
+      <div class="glass-card rounded-[20px] p-3.5 space-y-2.5">
+        <div class="flex items-center gap-2">
+          <input id="playerIdInput" type="text" placeholder="Player ID kiriting" class="flex-1 h-11 px-3.5 rounded-2xl bg-black/25 border border-white/10 text-[13px] text-white outline-none" />
+          <button id="verifyPlayerIdBtn" type="button" class="btn-indigo-action h-11 px-4 rounded-2xl text-white text-[13px] font-bold cursor-pointer">Tekshirish</button>
+        </div>
+        <div id="playerIdStatus" class="hidden text-[12px] font-bold text-emerald-300"></div>
+      </div>
+      <div id="detailPackagesGrid" class="grid grid-cols-2 gap-2.5"></div>
+      <button id="detailBuyBtn" type="button" class="btn-indigo-action w-full h-12 rounded-[18px] text-white text-[14.5px] font-extrabold cursor-pointer">Sotib olish</button>
+    </div>
+  </div>
+
+  <!-- BOTTOM NAV -->
+  <div class="nav-wrapper">
+    <nav class="bottom-nav">
+      <div id="activePill" class="active-pill"></div>
+      <button type="button" class="nav-item active" data-index="0"><span>🏠</span><span class="nav-label">Asosiy</span></button>
+      <button type="button" class="nav-item" data-index="1"><span>💳</span><span class="nav-label">To'ldirish</span></button>
+      <button type="button" class="nav-item" data-index="2"><span>🛍</span><span class="nav-label">Buyurtmalar</span></button>
+      <button type="button" class="nav-item" data-index="3"><span>👤</span><span class="nav-label">Profil</span></button>
+    </nav>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.getElementById('root');
+      const coin = document.getElementById('coin');
+      const splash = document.querySelector('.splash');
+      const splashSnow = document.getElementById('splashSnow');
+
+      /* Oltin tangani yig'ish */
+      const ring = '<circle r="49" fill="url(#cg)"/><circle r="44" fill="none" stroke="#8a6320" stroke-width="1.6"/><circle r="40.5" fill="none" stroke="#f6dc94" stroke-opacity=".5" stroke-width=".8"/>';
+      const gloss = '<ellipse cx="-14" cy="-30" rx="22" ry="9" fill="#fff" opacity=".16" transform="rotate(-25 -14 -30)"/>';
+      const tx = 'text-anchor="middle" font-size="56" font-weight="700" font-family="Georgia,\'Times New Roman\',serif"';
+      const letter = `<text y="20" ${tx} fill="#6e4d14" opacity=".6" transform="translate(1.4 1.8)">D</text><text y="20" ${tx} fill="url(#ch)" stroke="#8a6320" stroke-width=".9">D</text><text y="20" ${tx} fill="none" stroke="#fff" stroke-opacity=".4" stroke-width=".6" transform="translate(-.7 -.9)">D</text>`;
+      let h = '';
+      for (let i = 0; i <= 10; i++) h += `<div class="slice" style="transform:translateZ(${i - 5}px);background:${i % 2 ? '#9a7428' : '#7d5d1d'}"></div>`;
+      h += `<svg class="face front" viewBox="-50 -50 100 100">${ring}${letter}${gloss}</svg>`;
+      h += `<svg class="face back" viewBox="-50 -50 100 100">${ring}${letter}${gloss}</svg>`;
+      coin.innerHTML = h;
+
+      /* Kirish qor animatsiyasi */
+      const scx = splashSnow.getContext('2d');
+      const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let sW, sH, sFl = [], splashActive = true;
+      const mkSplashFlake = init => {
+        const z = Math.random();
+        return {
+          x: Math.random() * sW,
+          y: init ? Math.random() * sH : -8,
+          r: .6 + z * z * 2,
+          v: (12 + z * 26) * (RM ? .5 : 1),
+          a: .25 + z * .6,
+          ph: Math.random() * 6.28,
+          sw: .25 + Math.random() * .5
+        };
+      };
+      function sizeSplashSnow() {
+        const d = Math.min(devicePixelRatio || 1, 2);
+        sW = innerWidth; sH = innerHeight;
+        splashSnow.width = sW * d; splashSnow.height = sH * d;
+        scx.setTransform(d, 0, 0, d, 0, 0);
+        sFl = Array.from({ length: Math.min(130, Math.max(60, sW * sH / 9000 | 0)) }, () => mkSplashFlake(true));
+      }
+      sizeSplashSnow();
+      addEventListener('resize', sizeSplashSnow);
+      let sLt = performance.now();
+      (function drawSplashSnow(n) {
+        if (!splashActive) { scx.clearRect(0, 0, sW, sH); return; }
+        const dt = Math.min(.05, (n - sLt) / 1000); sLt = n;
+        scx.clearRect(0, 0, sW, sH);
+        for (const f of sFl) {
+          f.y += f.v * dt;
+          f.x += (Math.sin(f.ph + n / 1000 * f.sw) * 9 + 3) * dt;
+          if (f.y > sH + 8 || f.x > sW + 8) { Object.assign(f, mkSplashFlake(false)); f.x = Math.random() * sW; }
+          if (f.r > 1.6) { scx.fillStyle = `rgba(220,232,255,${f.a * .15})`; scx.beginPath(); scx.arc(f.x, f.y, f.r * 2.2, 0, 6.283); scx.fill(); }
+          scx.fillStyle = `rgba(235,242,255,${f.a})`; scx.beginPath(); scx.arc(f.x, f.y, f.r, 0, 6.283); scx.fill();
+        }
+        requestAnimationFrame(drawSplashSnow);
+      })(sLt);
+
+      function finishSplash() {
+        splashActive = false;
+        splash.classList.add('hidden-splash');
+        splashSnow.style.display = 'none';
+        root.classList.add('done');
+        window.dispatchEvent(new Event('splash:done'));
+      }
+
+      splash.addEventListener('animationend', e => {
+        if (e.target === splash && e.animationName === 'out') finishSplash();
+      });
+
+      root.classList.remove('go', 'done');
+      void root.offsetWidth;
+      root.classList.add('go');
+      setTimeout(() => { if (splashActive) finishSplash(); }, 4100);
+
+      /* ========================================================
+         ASOSIY ILOVA MANTIQI
+         ======================================================== */
+      const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+      if (tg) tg.ready();
+
+      const tgUser = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user : null;
+      const userId = tgUser ? String(tgUser.id) : "7651404790";
+
+      let stateConfig = { banners: [], games: [], card_number: "8600 1204 5589 7710", card_holder: "Zohir Q", p2p_enabled: false };
+      let userData = { balance: 0, invited_count: 0, referral_earned: 0 };
+      let ordersList = [];
+      let currentDetailGame = null;
+      let currentDetailPack = null;
+      let verifiedNick = "";
+      let selectedMethod = "card";
+      let selectedAmount = 0;
+      let isMusicPlaying = false;
+      let slideIdx = 0;
+
+      const audioEl = document.getElementById("bgMusicPlayer");
+      const toastBanner = document.getElementById("toastBanner");
+
+      function showToast(msg) {
+        toastBanner.textContent = msg;
+        toastBanner.classList.add("show");
+        setTimeout(() => toastBanner.classList.remove("show"), 2200);
+      }
+
+      function fmt(n) {
+        return Number(n || 0).toLocaleString("uz-UZ").replace(/,/g, " ");
+      }
+
+      function lookupPlayerNick(pid) {
+        const clean = pid.replace(/\D/g, "") || pid;
+        const names = ["ProGamerUZ", "ShadowKing", "NightWolf", "Almazbek", "PhantomX"];
+        let s = 0;
+        for (let i = 0; i < clean.length; i++) s += clean.charCodeAt(i);
+        return names[s % names.length] + "_" + clean.slice(-3);
+      }
+
+      async function fetchState() {
+        try {
+          const res = await fetch(`/api/state?user_id=${encodeURIComponent(userId)}`);
+          if (!res.ok) return;
+          const data = await res.json();
+          stateConfig = data.config || stateConfig;
+          userData = data.user || userData;
+          ordersList = data.orders || [];
+          renderAll();
+        } catch (_) {
+          renderAll();
+        }
+      }
+
+      function renderAll() {
+        document.getElementById("balanceAmount").textContent = fmt(userData.balance);
+        document.getElementById("profileBalanceAmount").textContent = `${fmt(userData.balance)} so'm`;
+        document.getElementById("detailBalanceText").textContent = `${fmt(userData.balance)} so'm`;
+        document.getElementById("refInvitedCount").textContent = `${userData.invited_count || 0} ta`;
+        document.getElementById("refEarnedTotal").textContent = `${fmt(userData.referral_earned || 0)} so'm`;
+        document.getElementById("refLinkBox").textContent = `https://t.me/DanatPinBot?start=ref_${userId}`;
+
+        document.getElementById("targetCardNumber").textContent = stateConfig.card_number || "8600 1204 5589 7710";
+        document.getElementById("targetCardHolder").textContent = stateConfig.card_holder || "Zohir Q";
+
+        if (stateConfig.card_img) {
+          const img = document.getElementById("cardMethodImg");
+          img.src = stateConfig.card_img;
+          img.classList.remove("hidden");
+          document.getElementById("cardMethodFallback").classList.add("hidden");
+        }
+        if (stateConfig.atm_img) {
+          const img = document.getElementById("atmMethodImg");
+          img.src = stateConfig.atm_img;
+          img.classList.remove("hidden");
+          document.getElementById("atmMethodFallback").classList.add("hidden");
+        }
+        document.getElementById("selectP2pMethodBtn").classList.toggle("hidden", !stateConfig.p2p_enabled);
+
+        if (stateConfig.music_url && audioEl.src !== window.location.origin + stateConfig.music_url) {
+          audioEl.src = stateConfig.music_url;
+        }
+
+        const bContainer = document.getElementById("bannerSlidesContainer");
+        const bList = stateConfig.banners || [];
+        bContainer.innerHTML = bList.map((b, i) => {
+          const styleBg = b.img
+            ? `background: linear-gradient(rgba(8,12,20,0.6), rgba(8,12,20,0.75)), url('${b.img}') center/cover no-repeat;`
+            : `background: linear-gradient(135deg, #0b1528, #0f213e);`;
+          return `<div class="banner-slide ${i === slideIdx ? "active-slide" : ""} rounded-xl px-3.5 py-2.5" style="${styleBg}">
+            <div class="text-[15px] font-black text-white">${b.title || `BANNER ${i + 1}`}</div>
+            <div class="text-[10.5px] text-sky-200">${b.sub || "To'ldirish uchun bosing →"}</div>
+          </div>`;
+        }).join("");
+
+        const games = stateConfig.games || [];
+        document.getElementById("gamesCountLabel").textContent = `${games.length} ta`;
+        const emptyBox = document.getElementById("gamesEmptyBox");
+        const grid = document.getElementById("gamesGrid");
+        if (games.length === 0) {
+          emptyBox.classList.remove("hidden");
+          grid.classList.add("hidden");
+        } else {
+          emptyBox.classList.add("hidden");
+          grid.classList.remove("hidden");
+          grid.innerHTML = games.map((g, idx) => `
+            <div class="game-card" data-gidx="${idx}">
+              <div class="game-thumb bg-[#121c2e]">
+                ${g.gameImg ? `<img src="${g.gameImg}" class="w-full h-full object-cover" />` : `<div class="w-full h-full flex items-center justify-center font-black text-sky-300">${g.badge}</div>`}
+              </div>
+              <span class="mt-1.5 text-[11px] font-semibold text-white truncate w-full text-center">${g.name}</span>
+            </div>
+          `).join("");
+          grid.querySelectorAll(".game-card").forEach((el) => {
+            el.addEventListener("click", () => openGame(games[Number(el.dataset.gidx)]));
+          });
+        }
+
+        const ordBox = document.getElementById("ordersListContainer");
+        ordBox.innerHTML = ordersList.length === 0
+          ? `<div class="glass-card rounded-[18px] p-5 text-center text-[12.5px] text-[#8b9bb4]">Hozircha buyurtmalar yo'q</div>`
+          : ordersList.map((o) => `
+            <div class="glass-card rounded-[18px] p-3.5 flex items-center justify-between">
+              <div>
+                <div class="text-[14px] font-extrabold text-white">${o.game}</div>
+                <div class="text-[11.5px] text-[#8b9bb4]">${o.pack} • ID: ${o.playerId} (${o.nick})</div>
+              </div>
+              <div class="text-[13.5px] font-extrabold text-sky-400">-${fmt(o.amount)} so'm</div>
+            </div>
+          `).join("");
+      }
+
+      setInterval(() => {
+        const slides = document.querySelectorAll("#bannerSlidesContainer .banner-slide");
+        if (slides.length > 0) {
+          slides[slideIdx].classList.remove("active-slide");
+          slideIdx = (slideIdx + 1) % slides.length;
+          slides[slideIdx].classList.add("active-slide");
+        }
+      }, 3000);
+
+      document.getElementById("musicToggleBtn").addEventListener("click", () => {
+        if (!audioEl.src) { showToast("Musiqa qo'shilmagan"); return; }
+        if (isMusicPlaying) { audioEl.pause(); isMusicPlaying = false; document.getElementById("musicStateText").textContent = "Musiqa"; }
+        else { audioEl.play().catch(() => {}); isMusicPlaying = true; document.getElementById("musicStateText").textContent = "Pause"; }
+      });
+
+      function openGame(game) {
+        currentDetailGame = game;
+        verifiedNick = "";
+        document.getElementById("detailGameName").textContent = game.name;
+        document.getElementById("detailGameCurrency").textContent = game.badge;
+        const img = document.getElementById("detailGameImg");
+        if (game.gameImg) { img.src = game.gameImg; img.classList.remove("hidden"); } else { img.classList.add("hidden"); }
+        document.getElementById("playerIdInput").value = "";
+        document.getElementById("playerIdStatus").classList.add("hidden");
+
+        const b = Number(game.basePrice || 12000);
+        const packs = [
+          { qty: `60 ${game.badge}`, price: b },
+          { qty: `325 ${game.badge}`, price: Math.round(b * 5) },
+          { qty: `660 ${game.badge}`, price: Math.round(b * 10) },
+          { qty: `1800 ${game.badge}`, price: Math.round(b * 25) },
+        ];
+        currentDetailPack = packs[0];
+
+        const currHtml = game.currImg
+          ? `<img src="${game.currImg}" class="w-7 h-7 rounded-lg object-cover shrink-0" />`
+          : `<span class="text-[10px] font-black text-amber-300">${game.badge}</span>`;
+
+        const pGrid = document.getElementById("detailPackagesGrid");
+        pGrid.innerHTML = packs.map((p, i) => `
+          <button type="button" data-pi="${i}" class="glass-card rounded-[16px] p-3 flex items-center gap-2 text-left border ${i === 0 ? "border-indigo-500" : "border-white/10"} cursor-pointer">
+            ${currHtml}
+            <div>
+              <div class="text-[13px] font-extrabold text-white">${p.qty}</div>
+              <div class="text-[11.5px] font-bold text-sky-400">${fmt(p.price)} so'm</div>
+            </div>
+          </button>
+        `).join("");
+
+        pGrid.querySelectorAll("button").forEach((btn, idx) => {
+          btn.addEventListener("click", () => {
+            pGrid.querySelectorAll("button").forEach((x) => x.classList.remove("border-indigo-500"));
+            btn.classList.add("border-indigo-500");
+            currentDetailPack = packs[idx];
+          });
+        });
+
+        document.getElementById("gameDetailOverlay").classList.add("open");
+      }
+
+      document.getElementById("verifyPlayerIdBtn").addEventListener("click", () => {
+        const pid = document.getElementById("playerIdInput").value.trim();
+        const st = document.getElementById("playerIdStatus");
+        st.classList.remove("hidden");
+        if (!pid) { st.textContent = "ID kiriting!"; return; }
+        verifiedNick = lookupPlayerNick(pid);
+        st.textContent = `O'yinchi ismi: ${verifiedNick}`;
+      });
+
+      document.getElementById("detailBuyBtn").addEventListener("click", async () => {
+        const pid = document.getElementById("playerIdInput").value.trim();
+        if (!pid) { showToast("Player ID kiriting!"); return; }
+        const nick = verifiedNick || lookupPlayerNick(pid);
+        const res = await fetch("/api/order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            user_id: userId,
+            game: currentDetailGame.name,
+            pack: currentDetailPack.qty,
+            amount: currentDetailPack.price,
+            player_id: pid,
+            player_nick: nick,
+          }),
+        });
+        const out = await res.json();
+        if (!res.ok) { showToast(out.detail || "Xatolik"); return; }
+        document.getElementById("gameDetailOverlay").classList.remove("open");
+        showToast("Buyurtma bajarildi!");
+        await fetchState();
+      });
+
+      document.getElementById("closeGameDetailBtn").addEventListener("click", () => {
+        document.getElementById("gameDetailOverlay").classList.remove("open");
+      });
+
+      function showStep(id) {
+        ["topupStep1", "topupStep2", "topupStep3Card", "topupStep3Atm"].forEach((s) => document.getElementById(s).classList.remove("active-step"));
+        document.getElementById(id).classList.add("active-step");
+      }
+
+      document.getElementById("selectCardMethodBtn").addEventListener("click", () => { selectedMethod = "card"; showStep("topupStep2"); });
+      document.getElementById("selectAtmMethodBtn").addEventListener("click", () => { selectedMethod = "atm"; showStep("topupStep2"); });
+      document.getElementById("selectP2pMethodBtn").addEventListener("click", () => { selectedMethod = "p2p"; showStep("topupStep2"); });
+
+      document.querySelectorAll(".preset-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          document.querySelectorAll(".preset-btn").forEach((x) => x.classList.remove("selected"));
+          b.classList.add("selected");
+          selectedAmount = Number(b.dataset.preset);
+          document.getElementById("amountInput").value = selectedAmount;
+        });
+      });
+
+      document.getElementById("proceedAmountBtn").addEventListener("click", () => {
+        selectedAmount = Number(document.getElementById("amountInput").value || selectedAmount || 0);
+        if (selectedAmount < 1000) { showToast("Kamida 1 000 so'm"); return; }
+        if (selectedMethod === "atm") {
+          document.getElementById("atmPayAmountDisplay").textContent = `${fmt(selectedAmount)} so'm`;
+          showStep("topupStep3Atm");
+        } else {
+          document.getElementById("cardPayAmountDisplay").textContent = `${fmt(selectedAmount)} so'm`;
+          if (selectedMethod === "p2p" && stateConfig.p2p_card) {
+            document.getElementById("targetCardNumber").textContent = stateConfig.p2p_card;
+          }
+          showStep("topupStep3Card");
+        }
+      });
+
+      document.getElementById("checkP2pPaymentBtn").addEventListener("click", async () => {
+        await fetch("/api/topup/card", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: userId, amount: selectedAmount, method: selectedMethod }),
+        });
+        showToast("So'rov adminga yuborildi!");
+        showStep("topupStep1");
+      });
+
+      const receiptInput = document.getElementById("receiptFileInput");
+      document.getElementById("uploadReceiptBtn").addEventListener("click", () => receiptInput.click());
+      receiptInput.addEventListener("change", () => {
+        const f = receiptInput.files && receiptInput.files[0];
+        if (f) {
+          const el = document.getElementById("selectedReceiptInfo");
+          el.textContent = `Chek: ${f.name}`;
+          el.classList.remove("hidden");
+        }
+      });
+
+      document.getElementById("submitAtmReceiptBtn").addEventListener("click", async () => {
+        const f = receiptInput.files && receiptInput.files[0];
+        if (!f) { showToast("Chekni tanlang!"); return; }
+        const fd = new FormData();
+        fd.append("user_id", userId);
+        fd.append("amount", String(selectedAmount));
+        fd.append("receipt", f);
+        const res = await fetch("/api/topup/atm", { method: "POST", body: fd });
+        if (res.ok) {
+          receiptInput.value = "";
+          document.getElementById("selectedReceiptInfo").classList.add("hidden");
+          showToast("Chek yuborildi!");
+          showStep("topupStep1");
+        }
+      });
+
+      document.getElementById("topupBackBtn").addEventListener("click", () => showStep("topupStep1"));
+      document.getElementById("copyProRefBtn").addEventListener("click", () => {
+        navigator.clipboard?.writeText(`https://t.me/DanatPinBot?start=ref_${userId}`).catch(() => {});
+        showToast("Nusxalandi!");
+      });
+      document.getElementById("openAdminDmBtn").addEventListener("click", () => {
+        window.open("https://t.me/x7fan", "_blank");
+      });
+
+      const navItems = document.querySelectorAll(".nav-item");
+      const views = document.querySelectorAll(".tab-view");
+      const pill = document.getElementById("activePill");
+      function setTab(i) {
+        pill.style.transform = `translateX(${i * 100}%)`;
+        navItems.forEach((n, idx) => n.classList.toggle("active", idx === i));
+        views.forEach((v, idx) => v.classList.toggle("active-view", idx === i));
+        fetchState();
+      }
+      navItems.forEach((b) => b.addEventListener("click", () => setTab(Number(b.dataset.index))));
+      document.getElementById("topupQuickBtn").addEventListener("click", () => setTab(1));
+      document.getElementById("profileTopupBtn").addEventListener("click", () => setTab(1));
+      document.getElementById("homePromoJumpBtn").addEventListener("click", () => setTab(3));
+      document.getElementById("homePromoBanner").addEventListener("click", () => setTab(1));
+      document.getElementById("themeToggleBtn").addEventListener("click", () => document.body.classList.toggle("light-theme"));
+
+      fetchState();
+    })();
+  </script>
+</body>
+</html>
