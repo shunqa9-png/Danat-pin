@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from aiohttp import web
@@ -26,7 +26,7 @@ from PIL import Image, ImageFilter
 # =========================================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "7651404790"))
-WEBAPP_URL = os.getenv("WEBAPP_URL", "https://your-miniapp-domain.example/index.html")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://danat-pin.onrender.com")
 API_HOST = os.getenv("HOST", "0.0.0.0")
 API_PORT = int(os.getenv("PORT", "8080"))
 
@@ -34,7 +34,7 @@ BASE_DIR = Path(__file__).parent
 MEDIA_DIR = BASE_DIR / "media"
 DATA_FILE = BASE_DIR / "db.json"
 
-for sub in ["banners", "payments", "games", "currencies", "music", "bg", "stars", "news"]:
+for sub in ["banners", "payments", "games", "currencies", "music", "bg", "stars", "news", "start"]:
     (MEDIA_DIR / sub).mkdir(parents=True, exist_ok=True)
 
 
@@ -42,10 +42,10 @@ for sub in ["banners", "payments", "games", "currencies", "music", "bg", "stars"
 # BAZA (db.json)
 # =========================================================
 DEFAULT_DB = {
-    "users": {},          # uid -> {first_name, username, last_seen, visits_today, last_day}
-    "payments": [],       # [{amount_uzs, method, ts}]
-    "orders": [],         # [{user_id, game, pack, amount_uzs, api_cost_usd, player_id, ts}]
-    "news": [],           # [{title, text, ts}]
+    "users": {},
+    "payments": [],
+    "orders": [],
+    "news": [],
     "api": {
         "active": True,
         "balance_usd": 0.0,
@@ -53,9 +53,10 @@ DEFAULT_DB = {
         "alert_sent": False,
     },
     "app_config": {
+        "start_image": None,
         "banners": [None, None, None],
         "payment_images": {"card": None, "atm": None},
-        "games": [],          # Boshida bo'sh — admin bittalab qo'shadi
+        "games": [],
         "music": None,
         "background": {"type": "none", "url": None},
         "stars_image": None,
@@ -72,6 +73,10 @@ def load_db() -> dict:
     for k, v in DEFAULT_DB.items():
         if k not in data:
             data[k] = v
+    if "app_config" in data:
+        for k, v in DEFAULT_DB["app_config"].items():
+            if k not in data["app_config"]:
+                data["app_config"][k] = v
     return data
 
 
@@ -115,6 +120,16 @@ def is_admin(user_id: int) -> bool:
     return user_id == ADMIN_ID
 
 
+def resolve_media_path(url_or_rel: str | None) -> Path | None:
+    if not url_or_rel:
+        return None
+    clean = url_or_rel.split("?", 1)[0]
+    if clean.startswith("/media/"):
+        clean = clean[len("/media/"):]
+    p = MEDIA_DIR / clean
+    return p if p.exists() else None
+
+
 # =========================================================
 # FSM HOLATLARI
 # =========================================================
@@ -132,7 +147,6 @@ class AdminStates(StatesGroup):
     stars_photo = State()
     news_post = State()
 
-    # O'yin qo'shish (5 bosqich)
     game_photo = State()
     game_name = State()
     game_currency_name = State()
@@ -148,8 +162,8 @@ def start_kb() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [InlineKeyboardButton(text="🛍 Do‘konga", web_app=WebAppInfo(url=WEBAPP_URL))],
             [
-                InlineKeyboardButton(text="🛡 Admin", callback_data="user_admin"),
-                InlineKeyboardButton(text="📰 Yangiliklar", callback_data="user_news"),
+                InlineKeyboardButton(text="💬 Admin", url="https://t.me/x7fan"),
+                InlineKeyboardButton(text="📰 Yangiliklar", url="https://t.me/danatpinuz"),
             ],
         ]
     )
@@ -178,7 +192,7 @@ def admin_kb() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="9. Orqa fon", callback_data="adm_bg"),
-                InlineKeyboardButton(text="10. Stars rasm", callback_data="adm_stars"),
+                InlineKeyboardButton(text="10. Start/Stars rasm", callback_data="adm_stars"),
             ],
             [InlineKeyboardButton(text="📰 Yangilik qo‘shish", callback_data="adm_news_add")],
         ]
@@ -204,7 +218,6 @@ async def save_tg_photo(message: Message, dest: Path) -> str:
 def apply_blur_30(src: Path, dst: Path) -> str:
     with Image.open(src) as img:
         img = img.convert("RGB")
-        # 25-35% blur effektiga mos radius
         radius = max(8, min(img.size) // 32)
         blurred = img.filter(ImageFilter.GaussianBlur(radius=radius))
         blurred.save(dst, format="JPEG", quality=88)
@@ -218,40 +231,23 @@ async def cmd_start(message: Message):
         "✨ <b>Danat Pin</b> botiga xush kelibsiz!\n\n"
         "Kerakli bo‘limni tanlang:"
     )
-    banner_1 = db["app_config"]["banners"][0]
-    if banner_1 and (MEDIA_DIR / banner_1.replace("/media/", "")).exists():
-        photo = FSInputFile(MEDIA_DIR / banner_1.replace("/media/", ""))
-        await message.answer_photo(photo=photo, caption=caption, reply_markup=start_kb(), parse_mode="HTML")
+    cfg = db["app_config"]
+    start_path = resolve_media_path(cfg.get("start_image")) or resolve_media_path(cfg.get("stars_image"))
+    if start_path:
+        await message.answer_photo(
+            photo=FSInputFile(start_path),
+            caption=caption,
+            reply_markup=start_kb(),
+            parse_mode="HTML",
+        )
     else:
         await message.answer(caption, reply_markup=start_kb(), parse_mode="HTML")
-
-
-@router.callback_query(F.data == "user_admin")
-async def cb_user_admin(call: CallbackQuery):
-    if not is_admin(call.from_user.id):
-        await call.answer("Bu bo‘lim faqat admin uchun.", show_alert=True)
-        return
-    await call.message.answer("🛡 <b>Admin panel</b>", reply_markup=admin_kb(), parse_mode="HTML")
-    await call.answer()
-
-
-@router.callback_query(F.data == "user_news")
-async def cb_user_news(call: CallbackQuery):
-    news = db["news"][-5:]
-    if not news:
-        await call.answer("Hozircha yangiliklar yo‘q.", show_alert=True)
-        return
-    text = "📰 <b>So‘nggi yangiliklar:</b>\n\n" + "\n\n".join(
-        f"• <b>{n['title']}</b>\n{n['text']}" for n in reversed(news)
-    )
-    await call.message.answer(text, parse_mode="HTML")
-    await call.answer()
 
 
 @router.message(Command("admin"))
 async def cmd_admin(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
-        return  # Boshqalarga umuman javob bermaydi
+        return
     await state.clear()
     await message.answer("🛡 <b>Danat Pin — Admin panel</b>", reply_markup=admin_kb(), parse_mode="HTML")
 
@@ -309,14 +305,10 @@ async def adm_payments(call: CallbackQuery):
     if not is_admin(call.from_user.id):
         return
     now = int(time.time())
-    day_ago = now - 86400
-    week_ago = now - 7 * 86400
-    month_ago = now - 30 * 86400
-
     pays = db["payments"]
-    day_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= day_ago)
-    week_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= week_ago)
-    month_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= month_ago)
+    day_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= now - 86400)
+    week_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= now - 7 * 86400)
+    month_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= now - 30 * 86400)
     total_sum = sum(p["amount_uzs"] for p in pays)
 
     text = (
@@ -609,7 +601,7 @@ async def got_music(message: Message, state: FSMContext):
 
 
 # ---------------------------------------------------------
-# 7. REKLAMA (RASM, OVOZ, MATN, PREMIUM EMOJI/ENTITIES)
+# 7. REKLAMA (RASM, OVOZ, MATN, PREMIUM, STIKER)
 # ---------------------------------------------------------
 @router.callback_query(F.data == "adm_broadcast")
 async def adm_broadcast(call: CallbackQuery, state: FSMContext):
@@ -617,12 +609,12 @@ async def adm_broadcast(call: CallbackQuery, state: FSMContext):
         return
     await state.set_state(AdminStates.broadcast_msg)
     await call.message.answer(
-        "📣 Reklama xabarini yuboring (rasm+matn, faqat rasm, ovoz, video, oddiy matn yoki Premium emoji)."
+        "📣 Reklama xabarini yuboring (rasm+matn, faqat rasm, ovoz, video, stiker, oddiy matn yoki Premium emoji)."
     )
     await call.answer()
 
 
-@router.message(AdminStates.broadcast_msg)
+@router.message(AdminStates.broadcast_msg, F.photo | F.voice | F.audio | F.video | F.sticker | F.animation | F.document | F.text)
 async def got_broadcast(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
@@ -746,14 +738,14 @@ async def got_bg_video(message: Message, state: FSMContext):
 
 
 # ---------------------------------------------------------
-# 10. STARS RASM
+# 10. START / STARS RASM (SAQLANADI VA /start DA CHIQADI)
 # ---------------------------------------------------------
 @router.callback_query(F.data == "adm_stars")
 async def adm_stars(call: CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id):
         return
     await state.set_state(AdminStates.stars_photo)
-    await call.message.answer("⭐️ Stars bo‘limi uchun yangi rasm yuboring:")
+    await call.message.answer("⭐️ /start uchun yangi rasm yuboring:")
     await call.answer()
 
 
@@ -761,11 +753,13 @@ async def adm_stars(call: CallbackQuery, state: FSMContext):
 async def got_stars_photo(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
-    url = await save_tg_photo(message, MEDIA_DIR / "stars" / "stars.jpg")
-    db["app_config"]["stars_image"] = f"{url}?v={int(time.time())}"
+    url = await save_tg_photo(message, MEDIA_DIR / "start" / "start_photo.jpg")
+    versioned = f"{url}?v={int(time.time())}"
+    db["app_config"]["start_image"] = versioned
+    db["app_config"]["stars_image"] = versioned
     save_db(db)
     await state.clear()
-    await message.answer("✅ Stars rasmi yangilandi!", reply_markup=admin_kb())
+    await message.answer("✅ /start rasmi saqlandi! Endi /start bosganda shu rasm chiqadi.", reply_markup=admin_kb())
 
 
 # ---------------------------------------------------------
@@ -804,8 +798,15 @@ async def adm_back(call: CallbackQuery, state: FSMContext):
 
 
 # =========================================================
-# MINI APP REST API (aiohttp)
+# MINI APP + REST API (aiohttp)
 # =========================================================
+async def serve_index(request: web.Request):
+    index_path = BASE_DIR / "index.html"
+    if not index_path.exists():
+        return web.Response(status=404, text="index.html topilmadi")
+    return web.FileResponse(index_path)
+
+
 async def api_config(request: web.Request):
     return web.json_response(db["app_config"], headers={"Access-Control-Allow-Origin": "*"})
 
@@ -842,6 +843,8 @@ async def api_record_order(request: web.Request):
 
 async def main():
     app = web.Application()
+    app.router.add_get("/", serve_index)
+    app.router.add_get("/index.html", serve_index)
     app.router.add_get("/api/config", api_config)
     app.router.add_post("/api/payments", api_record_payment)
     app.router.add_post("/api/orders", api_record_order)
