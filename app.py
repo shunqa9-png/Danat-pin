@@ -1,634 +1,859 @@
-import os
+import asyncio
 import json
-import sqlite3
-import threading
+import os
 import time
-import urllib.request
-import urllib.parse
-from datetime import datetime
-from flask import Flask, request, jsonify, send_from_directory, Response
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from aiohttp import web
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    WebAppInfo,
+)
+from PIL import Image, ImageFilter
 
 # =========================================================
-# SOZLAMALAR (RENDER ENVIRONMENT VARIABLES)
+# SOZLAMALAR
 # =========================================================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "7651404790"))
-WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
-DB_PATH = os.getenv("DB_PATH", "danat_pin.db")
-UPLOAD_DIR = "uploads"
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://your-miniapp-domain.example/index.html")
+API_HOST = os.getenv("HOST", "0.0.0.0")
+API_PORT = int(os.getenv("PORT", "8080"))
 
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+BASE_DIR = Path(__file__).parent
+MEDIA_DIR = BASE_DIR / "media"
+DATA_FILE = BASE_DIR / "db.json"
 
-app = Flask(__name__, static_folder=".", static_url_path="")
+for sub in ["banners", "payments", "games", "currencies", "music", "bg", "stars", "news"]:
+    (MEDIA_DIR / sub).mkdir(parents=True, exist_ok=True)
+
 
 # =========================================================
-# SQLITE BAZA
+# BAZA (db.json)
 # =========================================================
-DB_LOCK = threading.Lock()
+DEFAULT_DB = {
+    "users": {},          # uid -> {first_name, username, last_seen, visits_today, last_day}
+    "payments": [],       # [{amount_uzs, method, ts}]
+    "orders": [],         # [{user_id, game, pack, amount_uzs, api_cost_usd, player_id, ts}]
+    "news": [],           # [{title, text, ts}]
+    "api": {
+        "active": True,
+        "balance_usd": 0.0,
+        "alert_threshold_usd": 1.0,
+        "alert_sent": False,
+    },
+    "app_config": {
+        "banners": [None, None, None],
+        "payment_images": {"card": None, "atm": None},
+        "games": [],          # Boshida bo'sh — admin bittalab qo'shadi
+        "music": None,
+        "background": {"type": "none", "url": None},
+        "stars_image": None,
+    },
+}
 
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+def load_db() -> dict:
+    if not DATA_FILE.exists():
+        save_db(DEFAULT_DB)
+        return json.loads(json.dumps(DEFAULT_DB))
+    with open(DATA_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    for k, v in DEFAULT_DB.items():
+        if k not in data:
+            data[k] = v
+    return data
 
 
-def init_db():
-    with DB_LOCK:
-        conn = get_db()
-        cur = conn.cursor()
+def save_db(data: dict) -> None:
+    tmp = DATA_FILE.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    tmp.replace(DATA_FILE)
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS state_data (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-        """)
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id TEXT PRIMARY KEY,
-                username TEXT DEFAULT '@x7fan',
-                full_name TEXT DEFAULT 'zohir',
-                balance INTEGER DEFAULT 0,
-                donated_total INTEGER DEFAULT 0,
-                invited_count INTEGER DEFAULT 0,
-                referral_earned INTEGER DEFAULT 0
-            )
-        """)
+db = load_db()
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                game TEXT NOT NULL,
-                pack TEXT NOT NULL,
-                amount INTEGER NOT NULL,
-                player_id TEXT NOT NULL,
-                player_nick TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
 
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS topups (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                method TEXT NOT NULL,
-                amount INTEGER NOT NULL,
-                receipt_path TEXT DEFAULT '',
-                status TEXT DEFAULT 'pending',
-                created_at TEXT NOT NULL
-            )
-        """)
+def touch_user(message: Message) -> None:
+    u = message.from_user
+    if not u:
+        return
+    uid = str(u.id)
+    today = datetime.now().strftime("%Y-%m-%d")
+    entry = db["users"].get(uid) or {
+        "id": u.id,
+        "first_name": u.first_name or "",
+        "username": u.username or "",
+        "joined_at": int(time.time()),
+        "visits_today": 0,
+        "last_day": today,
+    }
+    entry["first_name"] = u.first_name or entry["first_name"]
+    entry["username"] = u.username or entry["username"]
+    entry["last_seen"] = int(time.time())
+    if entry.get("last_day") != today:
+        entry["last_day"] = today
+        entry["visits_today"] = 1
+    else:
+        entry["visits_today"] = entry.get("visits_today", 0) + 1
+    db["users"][uid] = entry
+    save_db(db)
 
-        default_config = {
-            "music_url": "",
-            "music_title": "",
-            "card_number": "8600 1204 5589 7710",
-            "card_holder": "Zohir Q",
-            "card_img": "",
-            "atm_img": "",
-            "p2p_enabled": False,
-            "p2p_card": "8600 1204 5589 7710",
-            "p2p_holder": "Zohir Q",
-            "banners": [
-                {"title": "1-BANNER", "sub": "To'ldirish uchun bosing", "img": ""},
-                {"title": "2-BANNER", "sub": "24/7 tezkor xizmat", "img": ""},
-                {"title": "3-BANNER", "sub": "Karta va Bankomat", "img": ""},
+
+def is_admin(user_id: int) -> bool:
+    return user_id == ADMIN_ID
+
+
+# =========================================================
+# FSM HOLATLARI
+# =========================================================
+class AdminStates(StatesGroup):
+    banner_1 = State()
+    banner_2 = State()
+    banner_3 = State()
+    payment_card = State()
+    payment_atm = State()
+    api_add_usd = State()
+    music_upload = State()
+    broadcast_msg = State()
+    bg_photo = State()
+    bg_video = State()
+    stars_photo = State()
+    news_post = State()
+
+    # O'yin qo'shish (5 bosqich)
+    game_photo = State()
+    game_name = State()
+    game_currency_name = State()
+    game_currency_photo = State()
+    game_packages = State()
+
+
+# =========================================================
+# KLAVIATURALAR
+# =========================================================
+def start_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🛍 Do‘konga", web_app=WebAppInfo(url=WEBAPP_URL))],
+            [
+                InlineKeyboardButton(text="🛡 Admin", callback_data="user_admin"),
+                InlineKeyboardButton(text="📰 Yangiliklar", callback_data="user_news"),
             ],
-            "games": [],
-        }
-
-        cur.execute(
-            "INSERT OR IGNORE INTO state_data (key, value) VALUES (?, ?)",
-            ("config", json.dumps(default_config, ensure_ascii=False)),
-        )
-        cur.execute(
-            "INSERT OR IGNORE INTO users (user_id, username, full_name, balance) VALUES (?, ?, ?, ?)",
-            ("7651404790", "@x7fan", "zohir", 0),
-        )
-        conn.commit()
-        conn.close()
-
-
-def load_config() -> dict:
-    with DB_LOCK:
-        conn = get_db()
-        row = conn.execute("SELECT value FROM state_data WHERE key='config'").fetchone()
-        conn.close()
-    if not row:
-        return {}
-    return json.loads(row["value"])
-
-
-def save_config(cfg: dict):
-    with DB_LOCK:
-        conn = get_db()
-        conn.execute(
-            "INSERT OR REPLACE INTO state_data (key, value) VALUES (?, ?)",
-            ("config", json.dumps(cfg, ensure_ascii=False)),
-        )
-        conn.commit()
-        conn.close()
-
-
-def get_or_create_user(user_id: str, username: str = "@x7fan", full_name: str = "zohir") -> dict:
-    uid = str(user_id or "7651404790")
-    with DB_LOCK:
-        conn = get_db()
-        row = conn.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
-        if not row:
-            conn.execute(
-                "INSERT INTO users (user_id, username, full_name, balance) VALUES (?, ?, ?, 0)",
-                (uid, username, full_name),
-            )
-            conn.commit()
-            row = conn.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
-        conn.close()
-    return dict(row)
-
-
-# =========================================================
-# TELEGRAM HTTP API YORDAMCHI FUNKSIYALARI
-# =========================================================
-def tg_call(method: str, payload: dict = None):
-    if not BOT_TOKEN:
-        return None
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
-    data = json.dumps(payload or {}).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return None
-
-
-def tg_send_message(chat_id, text: str, reply_markup: dict = None, parse_mode: str = None):
-    body = {"chat_id": chat_id, "text": text}
-    if reply_markup:
-        body["reply_markup"] = reply_markup
-    if parse_mode:
-        body["parse_mode"] = parse_mode
-    return tg_call("sendMessage", body)
-
-
-def tg_send_photo(chat_id, photo_path: str, caption: str = "", reply_markup: dict = None):
-    if not BOT_TOKEN:
-        return None
-    boundary = "----DanatPinBoundary7651404790"
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
-    parts = []
-
-    def add_field(name, value):
-        parts.append(
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode("utf-8")
-        )
-
-    add_field("chat_id", str(chat_id))
-    if caption:
-        add_field("caption", caption)
-    if reply_markup:
-        add_field("reply_markup", json.dumps(reply_markup, ensure_ascii=False))
-
-    filename = os.path.basename(photo_path)
-    with open(photo_path, "rb") as f:
-        file_bytes = f.read()
-
-    header = (
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{filename}\"\r\n"
-        f"Content-Type: application/octet-stream\r\n\r\n"
-    ).encode("utf-8")
-    parts.append(header + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8"))
-    body = b"".join(parts)
-
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        ]
     )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return None
 
 
-def tg_download_file(file_id: str, dest_path: str) -> bool:
-    info = tg_call("getFile", {"file_id": file_id})
-    if not info or not info.get("ok"):
-        return False
-    file_path = info["result"].get("file_path")
-    if not file_path:
-        return False
-    dl_url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}"
-    try:
-        with urllib.request.urlopen(dl_url, timeout=20) as resp:
-            with open(dest_path, "wb") as out:
-                out.write(resp.read())
-        return True
-    except Exception:
-        return False
+def admin_kb() -> InlineKeyboardMarkup:
+    api = db["api"]
+    api_status = "🟢 Faol" if api["active"] else "🔴 O‘chirilgan"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="1. Banner (1-2-3)", callback_data="adm_banners"),
+                InlineKeyboardButton(text="2. To‘lovlar", callback_data="adm_payments"),
+            ],
+            [
+                InlineKeyboardButton(text="3. Balans rasmlari", callback_data="adm_pay_imgs"),
+                InlineKeyboardButton(text=f"4. API ({api_status})", callback_data="adm_api"),
+            ],
+            [
+                InlineKeyboardButton(text="5. O‘yinlar", callback_data="adm_games"),
+                InlineKeyboardButton(text="6. Musiqa", callback_data="adm_music"),
+            ],
+            [
+                InlineKeyboardButton(text="7. Reklama", callback_data="adm_broadcast"),
+                InlineKeyboardButton(text="8. Statistika", callback_data="adm_stats"),
+            ],
+            [
+                InlineKeyboardButton(text="9. Orqa fon", callback_data="adm_bg"),
+                InlineKeyboardButton(text="10. Stars rasm", callback_data="adm_stars"),
+            ],
+            [InlineKeyboardButton(text="📰 Yangilik qo‘shish", callback_data="adm_news_add")],
+        ]
+    )
 
 
 # =========================================================
-# WEB ROUTES & API
+# BOT ROUTER
 # =========================================================
-@app.route("/")
-def index():
-    with open("index.html", "r", encoding="utf-8") as f:
-        return Response(f.read(), mimetype="text/html; charset=utf-8")
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+router = Router()
+dp.include_router(router)
 
 
-@app.route("/uploads/<path:filename>")
-def uploaded_file(filename):
-    return send_from_directory(UPLOAD_DIR, filename)
+async def save_tg_photo(message: Message, dest: Path) -> str:
+    photo = message.photo[-1]
+    file = await bot.get_file(photo.file_id)
+    await bot.download_file(file.file_path, destination=dest)
+    return f"/media/{dest.relative_to(MEDIA_DIR).as_posix()}"
 
 
-@app.route("/api/state")
-def api_state():
-    uid = request.args.get("user_id", "7651404790")
-    cfg = load_config()
-    user = get_or_create_user(uid)
-
-    with DB_LOCK:
-        conn = get_db()
-        rows = conn.execute(
-            "SELECT game, pack, amount, player_id, player_nick, created_at FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 50",
-            (str(uid),),
-        ).fetchall()
-        conn.close()
-
-    orders_list = [
-        {
-            "game": r["game"],
-            "pack": r["pack"],
-            "amount": r["amount"],
-            "playerId": r["player_id"],
-            "nick": r["player_nick"],
-            "time": r["created_at"],
-        }
-        for r in rows
-    ]
-    return jsonify({"config": cfg, "user": user, "orders": orders_list})
+def apply_blur_30(src: Path, dst: Path) -> str:
+    with Image.open(src) as img:
+        img = img.convert("RGB")
+        # 25-35% blur effektiga mos radius
+        radius = max(8, min(img.size) // 32)
+        blurred = img.filter(ImageFilter.GaussianBlur(radius=radius))
+        blurred.save(dst, format="JPEG", quality=88)
+    return f"/media/{dst.relative_to(MEDIA_DIR).as_posix()}"
 
 
-@app.route("/api/order", methods=["POST"])
-def api_order():
-    data = request.get_json(force=True) or {}
-    uid = str(data.get("user_id", "7651404790"))
-    amount = int(data.get("amount", 0))
-    if amount <= 0:
-        return jsonify({"detail": "Noto'g'ri summa"}), 400
+@router.message(CommandStart())
+async def cmd_start(message: Message):
+    touch_user(message)
+    caption = (
+        "✨ <b>Danat Pin</b> botiga xush kelibsiz!\n\n"
+        "Kerakli bo‘limni tanlang:"
+    )
+    banner_1 = db["app_config"]["banners"][0]
+    if banner_1 and (MEDIA_DIR / banner_1.replace("/media/", "")).exists():
+        photo = FSInputFile(MEDIA_DIR / banner_1.replace("/media/", ""))
+        await message.answer_photo(photo=photo, caption=caption, reply_markup=start_kb(), parse_mode="HTML")
+    else:
+        await message.answer(caption, reply_markup=start_kb(), parse_mode="HTML")
 
-    user = get_or_create_user(uid)
-    if user["balance"] < amount:
-        return jsonify({"detail": "Balans yetarli emas"}), 400
 
-    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-    with DB_LOCK:
-        conn = get_db()
-        conn.execute(
-            "UPDATE users SET balance = balance - ?, donated_total = donated_total + ? WHERE user_id=?",
-            (amount, amount, uid),
+@router.callback_query(F.data == "user_admin")
+async def cb_user_admin(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Bu bo‘lim faqat admin uchun.", show_alert=True)
+        return
+    await call.message.answer("🛡 <b>Admin panel</b>", reply_markup=admin_kb(), parse_mode="HTML")
+    await call.answer()
+
+
+@router.callback_query(F.data == "user_news")
+async def cb_user_news(call: CallbackQuery):
+    news = db["news"][-5:]
+    if not news:
+        await call.answer("Hozircha yangiliklar yo‘q.", show_alert=True)
+        return
+    text = "📰 <b>So‘nggi yangiliklar:</b>\n\n" + "\n\n".join(
+        f"• <b>{n['title']}</b>\n{n['text']}" for n in reversed(news)
+    )
+    await call.message.answer(text, parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return  # Boshqalarga umuman javob bermaydi
+    await state.clear()
+    await message.answer("🛡 <b>Danat Pin — Admin panel</b>", reply_markup=admin_kb(), parse_mode="HTML")
+
+
+# ---------------------------------------------------------
+# 1. BANNER (1-2-3 alohida)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_banners")
+async def adm_banners(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.banner_1)
+    await call.message.answer("1️⃣ <b>1-banner</b> rasmini yuboring:", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.banner_1, F.photo)
+async def got_banner_1(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = await save_tg_photo(message, MEDIA_DIR / "banners" / "banner_1.jpg")
+    db["app_config"]["banners"][0] = f"{url}?v={int(time.time())}"
+    save_db(db)
+    await state.set_state(AdminStates.banner_2)
+    await message.answer("✅ 1-banner saqlandi. Endi <b>2-banner</b> rasmini yuboring:", parse_mode="HTML")
+
+
+@router.message(AdminStates.banner_2, F.photo)
+async def got_banner_2(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = await save_tg_photo(message, MEDIA_DIR / "banners" / "banner_2.jpg")
+    db["app_config"]["banners"][1] = f"{url}?v={int(time.time())}"
+    save_db(db)
+    await state.set_state(AdminStates.banner_3)
+    await message.answer("✅ 2-banner saqlandi. Endi <b>3-banner</b> rasmini yuboring:", parse_mode="HTML")
+
+
+@router.message(AdminStates.banner_3, F.photo)
+async def got_banner_3(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = await save_tg_photo(message, MEDIA_DIR / "banners" / "banner_3.jpg")
+    db["app_config"]["banners"][2] = f"{url}?v={int(time.time())}"
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Barcha 3 ta banner Mini App’da yangilandi!", reply_markup=admin_kb())
+
+
+# ---------------------------------------------------------
+# 2. TO'LOVLAR STATISTIKASI
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_payments")
+async def adm_payments(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    now = int(time.time())
+    day_ago = now - 86400
+    week_ago = now - 7 * 86400
+    month_ago = now - 30 * 86400
+
+    pays = db["payments"]
+    day_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= day_ago)
+    week_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= week_ago)
+    month_sum = sum(p["amount_uzs"] for p in pays if p["ts"] >= month_ago)
+    total_sum = sum(p["amount_uzs"] for p in pays)
+
+    text = (
+        "💎 <b>TO‘LOVLAR STATISTIKASI</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"☀️ <b>Kunlik:</b> <code>{day_sum:,}</code> so‘m\n"
+        f"📅 <b>Haftalik:</b> <code>{week_sum:,}</code> so‘m\n"
+        f"🗓 <b>Oylik:</b> <code>{month_sum:,}</code> so‘m\n"
+        f"💰 <b>Jami tushum:</b> <code>{total_sum:,}</code> so‘m\n"
+        f"🧾 <b>Tranzaksiyalar:</b> <code>{len(pays)}</code> ta"
+    ).replace(",", " ")
+    await call.message.answer(text, parse_mode="HTML", reply_markup=admin_kb())
+    await call.answer()
+
+
+# ---------------------------------------------------------
+# 3. BALANS MENYUSI (KARTA & BANKOMAT RASMI)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_pay_imgs")
+async def adm_pay_imgs(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.payment_card)
+    await call.message.answer("💳 <b>Karta</b> rasmini yuboring:", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.payment_card, F.photo)
+async def got_card_img(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = await save_tg_photo(message, MEDIA_DIR / "payments" / "card.jpg")
+    db["app_config"]["payment_images"]["card"] = f"{url}?v={int(time.time())}"
+    save_db(db)
+    await state.set_state(AdminStates.payment_atm)
+    await message.answer("✅ Karta rasmi saqlandi. Endi <b>Bankomat</b> rasmini yuboring:", parse_mode="HTML")
+
+
+@router.message(AdminStates.payment_atm, F.photo)
+async def got_atm_img(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = await save_tg_photo(message, MEDIA_DIR / "payments" / "atm.jpg")
+    db["app_config"]["payment_images"]["atm"] = f"{url}?v={int(time.time())}"
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Karta va Bankomat rasmlari saqlandi!", reply_markup=admin_kb())
+
+
+# ---------------------------------------------------------
+# 4. API BALANS & OGOHLANTIRISH (< $1)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_api")
+async def adm_api(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    api = db["api"]
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔴 O‘chirish" if api["active"] else "🟢 Yoqish",
+                    callback_data="api_toggle",
+                ),
+                InlineKeyboardButton(text="💵 Balans qo‘shish ($)", callback_data="api_add"),
+            ],
+            [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm_back")],
+        ]
+    )
+    await call.message.answer(
+        f"🔌 <b>API HOLATI</b>\n"
+        f"Holat: {'Faol' if api['active'] else 'O‘chirilgan'}\n"
+        f"Qolgan balans: <b>${api['balance_usd']:.2f}</b>\n"
+        f"Ogohlantirish chegarasi: <b>${api['alert_threshold_usd']:.2f}</b>",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data == "api_toggle")
+async def api_toggle(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    db["api"]["active"] = not db["api"]["active"]
+    save_db(db)
+    await adm_api(call)
+
+
+@router.callback_query(F.data == "api_add")
+async def api_add(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.api_add_usd)
+    await call.message.answer("Necha $ qo‘shmoqchisiz? Masalan: <code>2</code> yoki <code>5.5</code>", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.api_add_usd)
+async def got_api_usd(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    try:
+        amount = float(message.text.replace(",", ".").strip())
+        if amount <= 0:
+            raise ValueError()
+    except Exception:
+        await message.answer("Noto‘g‘ri son. Masalan: <code>2</code>", parse_mode="HTML")
+        return
+    db["api"]["balance_usd"] = round(db["api"]["balance_usd"] + amount, 4)
+    db["api"]["alert_sent"] = db["api"]["balance_usd"] < db["api"]["alert_threshold_usd"]
+    save_db(db)
+    await state.clear()
+    await message.answer(
+        f"✅ API balansiga <b>+${amount:.2f}</b> qo‘shildi.\nJoriy balans: <b>${db['api']['balance_usd']:.2f}</b>",
+        parse_mode="HTML",
+        reply_markup=admin_kb(),
+    )
+
+
+async def deduct_api_balance(cost_usd: float) -> None:
+    api = db["api"]
+    api["balance_usd"] = round(max(0.0, api["balance_usd"] - cost_usd), 4)
+    if api["balance_usd"] < api["alert_threshold_usd"] and not api["alert_sent"]:
+        api["alert_sent"] = True
+        save_db(db)
+        await bot.send_message(
+            ADMIN_ID,
+            f"⚠️ <b>API balansi kam qoldi!</b>\n"
+            f"Qolgan mablag‘: <b>${api['balance_usd']:.2f}</b> (1$ dan kam).\n"
+            f"Iltimos, API hisobini to‘ldirib qo‘ying.",
+            parse_mode="HTML",
         )
-        conn.execute(
-            "INSERT INTO orders (user_id, game, pack, amount, player_id, player_nick, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                uid,
-                str(data.get("game", "")),
-                str(data.get("pack", "")),
-                amount,
-                str(data.get("player_id", "")),
-                str(data.get("player_nick", "")),
-                now_str,
-            ),
-        )
-        conn.commit()
-        conn.close()
-    return jsonify({"ok": True})
+    else:
+        save_db(db)
 
 
-@app.route("/api/topup/card", methods=["POST"])
-def api_topup_card():
-    data = request.get_json(force=True) or {}
-    uid = str(data.get("user_id", "7651404790"))
-    amount = int(data.get("amount", 0))
+# ---------------------------------------------------------
+# 5. O'YINLAR (BO'SH BOSHLANADI, WIZARD 1-5)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_games")
+async def adm_games(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    games = db["app_config"]["games"]
+    rows = [[InlineKeyboardButton(text="➕ O‘yin qo‘shish", callback_data="game_add")]]
+    for idx, g in enumerate(games):
+        rows.append([InlineKeyboardButton(text=f"🗑 {g['name']} (o‘chirish)", callback_data=f"game_del_{idx}")])
+    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm_back")])
+    await call.message.answer(
+        f"🎮 <b>O‘YINLAR</b> ({len(games)} ta)",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("game_del_"))
+async def game_del(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    idx = int(call.data.split("_")[-1])
+    games = db["app_config"]["games"]
+    if 0 <= idx < len(games):
+        removed = games.pop(idx)
+        save_db(db)
+        await call.answer(f"{removed['name']} o‘chirildi")
+    await adm_games(call)
+
+
+@router.callback_query(F.data == "game_add")
+async def game_add(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.game_photo)
+    await call.message.answer("1️⃣ <b>O‘yin rasmi</b>ni yuboring:", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.game_photo, F.photo)
+async def got_game_photo(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    fname = f"game_{int(time.time())}.jpg"
+    url = await save_tg_photo(message, MEDIA_DIR / "games" / fname)
+    await state.update_data(game_image=url)
+    await state.set_state(AdminStates.game_name)
+    await message.answer("2️⃣ <b>O‘yin nomi</b>ni yozing (masalan: <code>PUBG MOBILE</code>):", parse_mode="HTML")
+
+
+@router.message(AdminStates.game_name)
+async def got_game_name(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    await state.update_data(game_name=message.text.strip())
+    await state.set_state(AdminStates.game_currency_name)
+    await message.answer("3️⃣ <b>O‘yin valyutasi nomi</b>ni yozing (masalan: <code>UC</code>):", parse_mode="HTML")
+
+
+@router.message(AdminStates.game_currency_name)
+async def got_game_currency_name(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    await state.update_data(currency_name=message.text.strip())
+    await state.set_state(AdminStates.game_currency_photo)
+    await message.answer("4️⃣ <b>Valyuta rasmi</b>ni yuboring:", parse_mode="HTML")
+
+
+@router.message(AdminStates.game_currency_photo, F.photo)
+async def got_game_currency_photo(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    fname = f"curr_{int(time.time())}.jpg"
+    url = await save_tg_photo(message, MEDIA_DIR / "currencies" / fname)
+    await state.update_data(currency_image=url)
+    await state.set_state(AdminStates.game_packages)
+    await message.answer(
+        "5️⃣ <b>Paketlar</b>ni yuboring (har birini yangi qatorda, bir nechta birdaniga):\n\n"
+        "Masalan:\n"
+        "<code>60 UC = 11000\n325 UC = 58000\n660 UC = 115000</code>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(AdminStates.game_packages)
+async def got_game_packages(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    packages = []
+    for line in message.text.splitlines():
+        if "=" not in line:
+            continue
+        left, right = line.split("=", 1)
+        qty = left.strip()
+        price_digits = "".join(ch for ch in right if ch.isdigit())
+        if qty and price_digits:
+            packages.append({"qty": qty, "price": int(price_digits)})
+
+    if not packages:
+        await message.answer("Kamida bitta paketni <code>60 UC = 11000</code> ko‘rinishida kiriting.", parse_mode="HTML")
+        return
+
+    data = await state.get_data()
+    new_game = {
+        "name": data["game_name"],
+        "badge": data["currency_name"],
+        "image": data["game_image"],
+        "currency_image": data["currency_image"],
+        "rating": "5",
+        "packages": packages,
+    }
+    db["app_config"]["games"].append(new_game)
+    save_db(db)
+    await state.clear()
+    await message.answer(
+        f"✅ <b>{new_game['name']}</b> qo‘shildi ({len(packages)} ta paket)!",
+        parse_mode="HTML",
+        reply_markup=admin_kb(),
+    )
+
+
+# ---------------------------------------------------------
+# 6. MUSIQA (MINI APP'DA 50% OVOZ)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_music")
+async def adm_music(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.music_upload)
+    await call.message.answer("🎵 Hohlagan musiqa faylini yuboring (Mini App’da 50% ovozda chalinadi):")
+    await call.answer()
+
+
+@router.message(AdminStates.music_upload, F.audio | F.voice | F.document)
+async def got_music(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    tg_file = message.audio or message.voice or message.document
+    file = await bot.get_file(tg_file.file_id)
+    ext = Path(file.file_path).suffix or ".mp3"
+    dest = MEDIA_DIR / "music" / f"bg_music{ext}"
+    await bot.download_file(file.file_path, destination=dest)
+    db["app_config"]["music"] = {
+        "url": f"/media/music/{dest.name}?v={int(time.time())}",
+        "volume": 0.5,
+    }
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Musiqa serverga yuklandi (50% ovoz).", reply_markup=admin_kb())
+
+
+# ---------------------------------------------------------
+# 7. REKLAMA (RASM, OVOZ, MATN, PREMIUM EMOJI/ENTITIES)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_broadcast")
+async def adm_broadcast(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.broadcast_msg)
+    await call.message.answer(
+        "📣 Reklama xabarini yuboring (rasm+matn, faqat rasm, ovoz, video, oddiy matn yoki Premium emoji)."
+    )
+    await call.answer()
+
+
+@router.message(AdminStates.broadcast_msg)
+async def got_broadcast(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    user_ids = [int(uid) for uid in db["users"].keys()]
+    sent, failed = 0, 0
+    for uid in user_ids:
+        try:
+            await bot.copy_message(chat_id=uid, from_chat_id=message.chat.id, message_id=message.message_id)
+            sent += 1
+            await asyncio.sleep(0.04)
+        except Exception:
+            failed += 1
+    await state.clear()
+    await message.answer(
+        f"✅ Reklama yuborildi.\nYetib bordi: <b>{sent}</b>\nXato: <b>{failed}</b>",
+        parse_mode="HTML",
+        reply_markup=admin_kb(),
+    )
+
+
+# ---------------------------------------------------------
+# 8. STATISTIKA
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_stats")
+async def adm_stats(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    now = int(time.time())
+    today = datetime.now().strftime("%Y-%m-%d")
+    users = list(db["users"].values())
+    total_users = len(users)
+    live_users = sum(1 for u in users if now - u.get("last_seen", 0) <= 86400)
+    today_entered = sum(1 for u in users if u.get("last_day") == today)
+
+    donor_totals = {}
+    for o in db["orders"]:
+        donor_totals[o["user_id"]] = donor_totals.get(o["user_id"], 0) + o["amount_uzs"]
+    top_donors = sorted(donor_totals.items(), key=lambda x: x[1], reverse=True)[:5]
+    top_text = "\n".join(
+        f"  {i+1}. ID <code>{uid}</code> — <b>{amt:,}</b> so‘m".replace(",", " ")
+        for i, (uid, amt) in enumerate(top_donors)
+    ) or "  Hali yo‘q"
+
+    text = (
+        "📊 <b>STATISTIKA</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"👥 Jami foydalanuvchilar: <b>{total_users}</b>\n"
+        f"🟢 Jonli (24 soat): <b>{live_users}</b>\n"
+        f"🚪 Bugun kirganlar: <b>{today_entered}</b>\n"
+        f"🛒 Buyurtmalar: <b>{len(db['orders'])}</b>\n\n"
+        f"🏆 <b>Faol donaterlar:</b>\n{top_text}"
+    )
+    await call.message.answer(text, parse_mode="HTML", reply_markup=admin_kb())
+    await call.answer()
+
+
+# ---------------------------------------------------------
+# 9. ORQA FON (RASM 25-35% BLUR / VIDEO 3-4s)
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_bg")
+async def adm_bg(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🖼 Rasm (Blur)", callback_data="bg_photo"),
+                InlineKeyboardButton(text="🎬 Video (3-4s)", callback_data="bg_video"),
+            ],
+            [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm_back")],
+        ]
+    )
+    await call.message.answer("🎨 Orqa fon turini tanlang:", reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data == "bg_photo")
+async def bg_photo(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.bg_photo)
+    await call.message.answer("Orqa fon uchun rasm yuboring (avtomatik ~30% blur qo‘yiladi):")
+    await call.answer()
+
+
+@router.message(AdminStates.bg_photo, F.photo)
+async def got_bg_photo(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    raw = MEDIA_DIR / "bg" / "raw_bg.jpg"
+    blurred = MEDIA_DIR / "bg" / "blurred_bg.jpg"
+    await save_tg_photo(message, raw)
+    url = apply_blur_30(raw, blurred)
+    db["app_config"]["background"] = {"type": "image", "url": f"{url}?v={int(time.time())}"}
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Blur qo‘yilgan orqa fon rasm saqlandi!", reply_markup=admin_kb())
+
+
+@router.callback_query(F.data == "bg_video")
+async def bg_video(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.bg_video)
+    await call.message.answer("3–4 soniyalik qayta aylanuvchi (loop) video yuboring:")
+    await call.answer()
+
+
+@router.message(AdminStates.bg_video, F.video | F.animation)
+async def got_bg_video(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    vid = message.video or message.animation
+    file = await bot.get_file(vid.file_id)
+    dest = MEDIA_DIR / "bg" / "bg_loop.mp4"
+    await bot.download_file(file.file_path, destination=dest)
+    db["app_config"]["background"] = {"type": "video", "url": f"/media/bg/bg_loop.mp4?v={int(time.time())}"}
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Orqa fon video saqlandi!", reply_markup=admin_kb())
+
+
+# ---------------------------------------------------------
+# 10. STARS RASM
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_stars")
+async def adm_stars(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.stars_photo)
+    await call.message.answer("⭐️ Stars bo‘limi uchun yangi rasm yuboring:")
+    await call.answer()
+
+
+@router.message(AdminStates.stars_photo, F.photo)
+async def got_stars_photo(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    url = await save_tg_photo(message, MEDIA_DIR / "stars" / "stars.jpg")
+    db["app_config"]["stars_image"] = f"{url}?v={int(time.time())}"
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Stars rasmi yangilandi!", reply_markup=admin_kb())
+
+
+# ---------------------------------------------------------
+# YANGILIK QO'SHISH
+# ---------------------------------------------------------
+@router.callback_query(F.data == "adm_news_add")
+async def adm_news_add(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.set_state(AdminStates.news_post)
+    await call.message.answer("Yangilikni <code>Sarlavha | Matn</code> ko‘rinishida yuboring:", parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(AdminStates.news_post)
+async def got_news_post(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if "|" in message.text:
+        title, text = [x.strip() for x in message.text.split("|", 1)]
+    else:
+        title, text = "Yangilik", message.text.strip()
+    db["news"].append({"title": title, "text": text, "ts": int(time.time())})
+    save_db(db)
+    await state.clear()
+    await message.answer("✅ Yangilik qo‘shildi!", reply_markup=admin_kb())
+
+
+@router.callback_query(F.data == "adm_back")
+async def adm_back(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await state.clear()
+    await call.message.edit_text("🛡 <b>Danat Pin — Admin panel</b>", parse_mode="HTML", reply_markup=admin_kb())
+    await call.answer()
+
+
+# =========================================================
+# MINI APP REST API (aiohttp)
+# =========================================================
+async def api_config(request: web.Request):
+    return web.json_response(db["app_config"], headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def api_record_payment(request: web.Request):
+    data = await request.json()
+    amount_uzs = int(data.get("amount_uzs", 0))
     method = str(data.get("method", "card"))
-    if amount < 1000:
-        return jsonify({"detail": "Minimal summa 1 000 so'm"}), 400
+    if amount_uzs > 0:
+        db["payments"].append({"amount_uzs": amount_uzs, "method": method, "ts": int(time.time())})
+        save_db(db)
+    return web.json_response({"ok": True}, headers={"Access-Control-Allow-Origin": "*"})
 
-    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-    with DB_LOCK:
-        conn = get_db()
-        cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO topups (user_id, method, amount, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
-            (uid, method, amount, now_str),
-        )
-        topup_id = cur.lastrowid
-        conn.commit()
-        conn.close()
 
-    kb = {
-        "inline_keyboard": [
-            [
-                {"text": "✅ Tasdiqlash", "callback_data": f"approve_topup:{topup_id}"},
-                {"text": "❌ Rad etish", "callback_data": f"reject_topup:{topup_id}"},
-            ]
-        ]
+async def api_record_order(request: web.Request):
+    data = await request.json()
+    cost_usd = float(data.get("api_cost_usd", 0.0))
+    order = {
+        "user_id": int(data.get("user_id", 0)),
+        "game": str(data.get("game", "")),
+        "pack": str(data.get("pack", "")),
+        "amount_uzs": int(data.get("amount_uzs", 0)),
+        "api_cost_usd": cost_usd,
+        "player_id": str(data.get("player_id", "")),
+        "ts": int(time.time()),
     }
-    tg_send_message(
-        ADMIN_ID,
-        f"💳 Yangi to'lov so'rovi #{topup_id}\n👤 User ID: {uid}\n💰 Summa: {amount:,} so'm\n📌 Usul: {method.upper()}",
-        reply_markup=kb,
-    )
-    return jsonify({"ok": True, "topup_id": topup_id})
+    db["orders"].append(order)
+    if cost_usd > 0:
+        await deduct_api_balance(cost_usd)
+    else:
+        save_db(db)
+    return web.json_response({"ok": True, "api_balance_usd": db["api"]["balance_usd"]}, headers={"Access-Control-Allow-Origin": "*"})
 
 
-@app.route("/api/topup/atm", methods=["POST"])
-def api_topup_atm():
-    uid = str(request.form.get("user_id", "7651404790"))
-    amount = int(request.form.get("amount", 0))
-    receipt = request.files.get("receipt")
-    if amount < 1000 or not receipt:
-        return jsonify({"detail": "Ma'lumot to'liq emas"}), 400
+async def main():
+    app = web.Application()
+    app.router.add_get("/api/config", api_config)
+    app.router.add_post("/api/payments", api_record_payment)
+    app.router.add_post("/api/orders", api_record_order)
+    app.router.add_static("/media", MEDIA_DIR)
 
-    ext = os.path.splitext(receipt.filename or "chek.jpg")[1] or ".jpg"
-    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, API_HOST, API_PORT)
+    await site.start()
 
-    with DB_LOCK:
-        conn = get_db()
-        cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO topups (user_id, method, amount, status, created_at) VALUES (?, 'atm', ?, 'pending', ?)",
-            (uid, amount, now_str),
-        )
-        topup_id = cur.lastrowid
-        file_path = os.path.join(UPLOAD_DIR, f"receipt_{topup_id}{ext}")
-        receipt.save(file_path)
-        cur.execute("UPDATE topups SET receipt_path=? WHERE id=?", (file_path, topup_id))
-        conn.commit()
-        conn.close()
-
-    kb = {
-        "inline_keyboard": [
-            [
-                {"text": "✅ Tasdiqlash", "callback_data": f"approve_topup:{topup_id}"},
-                {"text": "❌ Rad etish", "callback_data": f"reject_topup:{topup_id}"},
-            ]
-        ]
-    }
-    tg_send_photo(
-        ADMIN_ID,
-        file_path,
-        caption=f"🏧 Bankomat cheki #{topup_id}\n👤 User ID: {uid}\n💰 Summa: {amount:,} so'm",
-        reply_markup=kb,
-    )
-    return jsonify({"ok": True, "topup_id": topup_id})
-
-
-# =========================================================
-# TELEGRAM BOT POLLING (/admin FAQAT 7651404790 UCHUN)
-# =========================================================
-ADMIN_STATES = {}
-
-
-def admin_kb():
-    cfg = load_config()
-    p2p_txt = "🔄 P2P: YOQILGAN" if cfg.get("p2p_enabled") else "🔄 P2P: O'CHIQ"
-    return {
-        "inline_keyboard": [
-            [{"text": "🎵 Musiqa qo'yish", "callback_data": "adm:music"}],
-            [
-                {"text": "🖼 1-Banner rasm", "callback_data": "adm:bimg:0"},
-                {"text": "🖼 2-Banner rasm", "callback_data": "adm:bimg:1"},
-                {"text": "🖼 3-Banner rasm", "callback_data": "adm:bimg:2"},
-            ],
-            [
-                {"text": "💳 Karta rasmi", "callback_data": "adm:card_img"},
-                {"text": "🏧 Bankomat rasmi", "callback_data": "adm:atm_img"},
-            ],
-            [{"text": "🔢 Karta raqami (Zohir Q)", "callback_data": "adm:card_num"}],
-            [
-                {"text": p2p_txt, "callback_data": "adm:toggle_p2p"},
-                {"text": "💳 P2P karta", "callback_data": "adm:p2p_card"},
-            ],
-            [{"text": "🎮 O'yin + Valyuta qo'shish", "callback_data": "adm:add_game"}],
-            [{"text": "🖼 O'yin rasmi", "callback_data": "adm:game_img"}],
-            [{"text": "💎 Valyuta rasmi", "callback_data": "adm:curr_img"}],
-        ]
-    }
-
-
-def process_callback(cq):
-    cq_id = cq["id"]
-    from_id = int(cq["from"]["id"])
-    data = cq.get("data", "")
-
-    if data.startswith("approve_topup:") or data.startswith("reject_topup:"):
-        if from_id != ADMIN_ID:
-            tg_call("answerCallbackQuery", {"callback_query_id": cq_id, "text": "Ruxsat yo'q", "show_alert": True})
-            return
-        action, tid_str = data.split(":")
-        tid = int(tid_str)
-        with DB_LOCK:
-            conn = get_db()
-            row = conn.execute("SELECT * FROM topups WHERE id=?", (tid,)).fetchone()
-            if row and row["status"] == "pending":
-                if action == "approve_topup":
-                    conn.execute("UPDATE topups SET status='approved' WHERE id=?", (tid,))
-                    conn.execute(
-                        "UPDATE users SET balance = balance + ? WHERE user_id=?",
-                        (row["amount"], row["user_id"]),
-                    )
-                else:
-                    conn.execute("UPDATE topups SET status='rejected' WHERE id=?", (tid,))
-                conn.commit()
-            conn.close()
-        msg_txt = "✅ Tasdiqlandi va balansga o'tkazildi!" if action == "approve_topup" else "❌ Rad etildi"
-        tg_call("answerCallbackQuery", {"callback_query_id": cq_id, "text": msg_txt, "show_alert": True})
-        return
-
-    if from_id != ADMIN_ID:
-        tg_call("answerCallbackQuery", {"callback_query_id": cq_id, "text": "Ruxsat yo'q", "show_alert": True})
-        return
-
-    parts = data.split(":")
-    act = parts[1] if len(parts) > 1 else ""
-
-    if act == "music":
-        ADMIN_STATES[from_id] = {"step": "music"}
-        tg_send_message(from_id, "🎵 Musiqa (audio/MP3) yuboring:")
-    elif act == "bimg":
-        idx = int(parts[2])
-        ADMIN_STATES[from_id] = {"step": "bimg", "idx": idx}
-        tg_send_message(from_id, f"🖼 {idx + 1}-banner uchun rasm yuboring:")
-    elif act == "card_img":
-        ADMIN_STATES[from_id] = {"step": "card_img"}
-        tg_send_message(from_id, "💳 Karta rasmini yuboring:")
-    elif act == "atm_img":
-        ADMIN_STATES[from_id] = {"step": "atm_img"}
-        tg_send_message(from_id, "🏧 Bankomat rasmini yuboring:")
-    elif act == "card_num":
-        ADMIN_STATES[from_id] = {"step": "card_num"}
-        tg_send_message(from_id, "🔢 Karta raqamini yozing:")
-    elif act == "toggle_p2p":
-        cfg = load_config()
-        cfg["p2p_enabled"] = not bool(cfg.get("p2p_enabled"))
-        save_config(cfg)
-        tg_send_message(from_id, "⚙️ P2P holati yangilandi:", reply_markup=admin_kb())
-    elif act == "p2p_card":
-        ADMIN_STATES[from_id] = {"step": "p2p_card"}
-        tg_send_message(from_id, "💳 P2P karta raqamini yozing:")
-    elif act == "add_game":
-        ADMIN_STATES[from_id] = {"step": "add_game"}
-        tg_send_message(from_id, "🎮 Format: O'yin Nomi | Valyuta | 60 dona narxi\nMasalan: PUBG MOBILE | UC | 12000")
-    elif act == "game_img":
-        ADMIN_STATES[from_id] = {"step": "game_img"}
-        tg_send_message(from_id, "🖼 O'yin rasmini yuboring (caption ga o'yin nomini yozing):")
-    elif act == "curr_img":
-        ADMIN_STATES[from_id] = {"step": "curr_img"}
-        tg_send_message(from_id, "💎 Valyuta rasmini yuboring (caption ga valyuta nomini yozing):")
-
-    tg_call("answerCallbackQuery", {"callback_query_id": cq_id})
-
-
-def process_message(msg):
-    chat_id = msg["chat"]["id"]
-    from_user = msg.get("from", {})
-    uid = int(from_user.get("id", 0))
-    uname = f"@{from_user['username']}" if from_user.get("username") else "@x7fan"
-    fname = from_user.get("first_name") or "zohir"
-    get_or_create_user(str(uid), uname, fname)
-
-    text = (msg.get("text") or "").strip()
-
-    if text.startswith("/start"):
-        parts = text.split()
-        if len(parts) > 1 and parts[1].startswith("ref_"):
-            inviter_id = parts[1].replace("ref_", "").strip()
-            if inviter_id and inviter_id != str(uid):
-                with DB_LOCK:
-                    conn = get_db()
-                    conn.execute(
-                        "UPDATE users SET balance = balance + 300, invited_count = invited_count + 1, referral_earned = referral_earned + 300 WHERE user_id=?",
-                        (inviter_id,),
-                    )
-                    conn.commit()
-                    conn.close()
-        kb = None
-        if WEBAPP_URL:
-            kb = {"inline_keyboard": [[{"text": "🚀 Danat Pin ilovasini ochish", "web_app": {"url": WEBAPP_URL}}]]}
-        tg_send_message(chat_id, "Xush kelibsiz! Danat Pin ilovasini ochish:", reply_markup=kb)
-        return
-
-    if text == "/admin":
-        if uid != ADMIN_ID:
-            return
-        ADMIN_STATES.pop(uid, None)
-        tg_send_message(uid, "⚙️ ADMIN PANEL (7651404790)", reply_markup=admin_kb())
-        return
-
-    if uid == ADMIN_ID and uid in ADMIN_STATES:
-        st = ADMIN_STATES[uid]
-        step = st.get("step")
-        cfg = load_config()
-
-        if step == "music":
-            audio_obj = msg.get("audio") or msg.get("voice") or msg.get("document")
-            if audio_obj and audio_obj.get("file_id"):
-                dest = os.path.join(UPLOAD_DIR, f"music_{audio_obj['file_unique_id']}.mp3")
-                if tg_download_file(audio_obj["file_id"], dest):
-                    cfg["music_url"] = "/" + dest.replace("\\", "/")
-                    save_config(cfg)
-                    ADMIN_STATES.pop(uid, None)
-                    tg_send_message(uid, "✅ Musiqa saqlandi!", reply_markup=admin_kb())
-                    return
-
-        elif step in ("bimg", "card_img", "atm_img", "game_img", "curr_img"):
-            photos = msg.get("photo") or []
-            if photos:
-                p = photos[-1]
-                dest = os.path.join(UPLOAD_DIR, f"{step}_{p['file_unique_id']}.jpg")
-                if tg_download_file(p["file_id"], dest):
-                    url = "/" + dest.replace("\\", "/")
-                    cap = (msg.get("caption") or "").strip().upper()
-                    if step == "bimg":
-                        idx = st.get("idx", 0)
-                        cfg["banners"][idx]["img"] = url
-                        if cap:
-                            cfg["banners"][idx]["title"] = cap
-                    elif step == "card_img":
-                        cfg["card_img"] = url
-                    elif step == "atm_img":
-                        cfg["atm_img"] = url
-                    elif step == "game_img" and cfg["games"]:
-                        for g in cfg["games"]:
-                            if not cap or g["name"] == cap:
-                                g["gameImg"] = url
-                                if cap:
-                                    break
-                    elif step == "curr_img" and cfg["games"]:
-                        for g in cfg["games"]:
-                            if not cap or g["badge"] == cap:
-                                g["currImg"] = url
-                    save_config(cfg)
-                    ADMIN_STATES.pop(uid, None)
-                    tg_send_message(uid, "✅ Rasm saqlandi!", reply_markup=admin_kb())
-                    return
-
-        elif step == "card_num" and text:
-            cfg["card_number"] = text
-            cfg["card_holder"] = "Zohir Q"
-            save_config(cfg)
-            ADMIN_STATES.pop(uid, None)
-            tg_send_message(uid, "✅ Karta raqami saqlandi (Zohir Q)!", reply_markup=admin_kb())
-            return
-
-        elif step == "p2p_card" and text:
-            cfg["p2p_card"] = text
-            save_config(cfg)
-            ADMIN_STATES.pop(uid, None)
-            tg_send_message(uid, "✅ P2P karta saqlandi!", reply_markup=admin_kb())
-            return
-
-        elif step == "add_game" and text:
-            parts = [x.strip() for x in text.split("|")]
-            name = parts[0].upper()
-            badge = parts[1].upper() if len(parts) > 1 and parts[1] else "COIN"
-            price = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 12000
-            cfg["games"].append(
-                {"name": name, "badge": badge, "basePrice": price, "gameImg": "", "currImg": ""}
-            )
-            save_config(cfg)
-            ADMIN_STATES.pop(uid, None)
-            tg_send_message(uid, f"✅ {name} ({badge}) o'yini qo'shildi!", reply_markup=admin_kb())
-            return
-
-
-def bot_polling_loop():
-    if not BOT_TOKEN:
-        return
-    offset = 0
-    while True:
-        res = tg_call("getUpdates", {"offset": offset, "timeout": 25})
-        if res and res.get("ok"):
-            for upd in res.get("result", []):
-                offset = upd["update_id"] + 1
-                if "message" in upd:
-                    process_message(upd["message"])
-                elif "callback_query" in upd:
-                    process_callback(upd["callback_query"])
-        time.sleep(1)
-
-
-init_db()
-if BOT_TOKEN:
-    threading.Thread(target=bot_polling_loop, daemon=True).start()
+    await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", "5000"))
-    app.run(host="0.0.0.0", port=port)
+    asyncio.run(main())
