@@ -22,15 +22,19 @@ from aiogram.types import (
 )
 from PIL import Image, ImageFilter
 
+# =========================================================
+# SOZLAMALAR
+# =========================================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "7651404790"))
-WEBAPP_URL = os.getenv("WEBAPP_URL", "https://danat-pin.onrender.com")
+BASE_WEBAPP_URL = os.getenv("WEBAPP_URL", "https://danat-pin.onrender.com").rstrip("/")
 API_HOST = os.getenv("HOST", "0.0.0.0")
 API_PORT = int(os.getenv("PORT", "8080"))
 
 BASE_DIR = Path(__file__).parent
 MEDIA_DIR = BASE_DIR / "media"
 DATA_FILE = BASE_DIR / "db.json"
+INDEX_FILE = BASE_DIR / "index.html"
 
 for sub in ["banners", "payments", "games", "currencies", "music", "bg", "stars", "news", "start", "receipts"]:
     (MEDIA_DIR / sub).mkdir(parents=True, exist_ok=True)
@@ -38,12 +42,13 @@ for sub in ["banners", "payments", "games", "currencies", "music", "bg", "stars"
 DEFAULT_DB = {
     "users": {},
     "payments": [],
-    "pending_topups": {},   # req_id -> {user_id, full_name, username, amount_uzs, method, ts}
-    "promos": {},           # CODE -> {reward_uzs, used_by: []}
+    "pending_topups": {},
+    "promos": {},
     "orders": [],
     "news": [],
     "api": {"active": True, "balance_usd": 0.0, "alert_threshold_usd": 1.0, "alert_sent": False},
     "app_config": {
+        "build_version": str(int(time.time())),
         "start_image": None,
         "banners": [None, None, None],
         "payment_images": {"card": None, "atm": None},
@@ -67,6 +72,8 @@ def load_db() -> dict:
     for k, v in DEFAULT_DB["app_config"].items():
         if k not in data["app_config"]:
             data["app_config"][k] = v
+    if not data["app_config"].get("build_version"):
+        data["app_config"]["build_version"] = str(int(time.time()))
     return data
 
 
@@ -80,15 +87,31 @@ def save_db(data: dict) -> None:
 db = load_db()
 
 
+def get_webapp_url() -> str:
+    ver = db["app_config"].get("build_version") or str(int(time.time()))
+    sep = "&" if "?" in BASE_WEBAPP_URL else "?"
+    return f"{BASE_WEBAPP_URL}{sep}v={ver}"
+
+
+def bump_build_version() -> None:
+    db["app_config"]["build_version"] = str(int(time.time()))
+
+
 def get_or_create_user(uid: int, first_name: str = "", username: str = "") -> dict:
     key = str(uid)
     today = datetime.now().strftime("%Y-%m-%d")
     entry = db["users"].get(key)
     if not entry:
         entry = {
-            "id": uid, "first_name": first_name, "username": username,
-            "balance": 0, "donated_total": 0, "joined_at": int(time.time()),
-            "visits_today": 1, "last_day": today, "last_seen": int(time.time()),
+            "id": uid,
+            "first_name": first_name,
+            "username": username,
+            "balance": 0,
+            "donated_total": 0,
+            "joined_at": int(time.time()),
+            "visits_today": 1,
+            "last_day": today,
+            "last_seen": int(time.time()),
         }
         db["users"][key] = entry
     else:
@@ -122,6 +145,9 @@ def resolve_media_path(url_or_rel: str | None) -> Path | None:
     return p if p.exists() else None
 
 
+# =========================================================
+# FSM HOLATLARI
+# =========================================================
 class AdminStates(StatesGroup):
     banner_1 = State()
     banner_2 = State()
@@ -144,46 +170,57 @@ class AdminStates(StatesGroup):
     game_packages = State()
 
 
+# =========================================================
+# KLAVIATURALAR
+# =========================================================
 def start_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🛍 Do‘konga", web_app=WebAppInfo(url=WEBAPP_URL))],
-        [
-            InlineKeyboardButton(text="💬 Admin", url="https://t.me/x7fan"),
-            InlineKeyboardButton(text="📰 Yangiliklar", url="https://t.me/danatpinuz"),
-        ],
-    ])
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🛍 Do‘konga", web_app=WebAppInfo(url=get_webapp_url()))],
+            [
+                InlineKeyboardButton(text="💬 Admin", url="https://t.me/x7fan"),
+                InlineKeyboardButton(text="📰 Yangiliklar", url="https://t.me/danatpinuz"),
+            ],
+        ]
+    )
 
 
 def admin_kb() -> InlineKeyboardMarkup:
     api_status = "🟢 Faol" if db["api"]["active"] else "🔴 O‘chirilgan"
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="1. Banner (1-2-3)", callback_data="adm_banners"),
-            InlineKeyboardButton(text="2. To‘lovlar", callback_data="adm_payments"),
-        ],
-        [
-            InlineKeyboardButton(text="3. Balans rasmlari", callback_data="adm_pay_imgs"),
-            InlineKeyboardButton(text=f"4. API ({api_status})", callback_data="adm_api"),
-        ],
-        [
-            InlineKeyboardButton(text="5. O‘yinlar", callback_data="adm_games"),
-            InlineKeyboardButton(text="6. Musiqa", callback_data="adm_music"),
-        ],
-        [
-            InlineKeyboardButton(text="7. Reklama", callback_data="adm_broadcast"),
-            InlineKeyboardButton(text="8. Statistika", callback_data="adm_stats"),
-        ],
-        [
-            InlineKeyboardButton(text="9. Orqa fon", callback_data="adm_bg"),
-            InlineKeyboardButton(text="10. Start rasm", callback_data="adm_stars"),
-        ],
-        [
-            InlineKeyboardButton(text="11. Promokodlar", callback_data="adm_promos"),
-            InlineKeyboardButton(text="📰 Yangilik qo‘shish", callback_data="adm_news_add"),
-        ],
-    ])
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="1. Banner (1-2-3)", callback_data="adm_banners"),
+                InlineKeyboardButton(text="2. To‘lovlar", callback_data="adm_payments"),
+            ],
+            [
+                InlineKeyboardButton(text="3. Balans rasmlari", callback_data="adm_pay_imgs"),
+                InlineKeyboardButton(text=f"4. API ({api_status})", callback_data="adm_api"),
+            ],
+            [
+                InlineKeyboardButton(text="5. O‘yinlar", callback_data="adm_games"),
+                InlineKeyboardButton(text="6. Musiqa", callback_data="adm_music"),
+            ],
+            [
+                InlineKeyboardButton(text="7. Reklama", callback_data="adm_broadcast"),
+                InlineKeyboardButton(text="8. Statistika", callback_data="adm_stats"),
+            ],
+            [
+                InlineKeyboardButton(text="9. Orqa fon", callback_data="adm_bg"),
+                InlineKeyboardButton(text="10. Start rasm", callback_data="adm_stars"),
+            ],
+            [
+                InlineKeyboardButton(text="11. Promokodlar", callback_data="adm_promos"),
+                InlineKeyboardButton(text="📰 Yangilik qo‘shish", callback_data="adm_news_add"),
+            ],
+            [InlineKeyboardButton(text="🔄 App keshini yangilash", callback_data="adm_bump_ver")],
+        ]
+    )
 
 
+# =========================================================
+# BOT ROUTER
+# =========================================================
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 router = Router()
@@ -222,6 +259,16 @@ async def cmd_admin(message: Message, state: FSMContext):
         return
     await state.clear()
     await message.answer("🛡 <b>Danat Pin — Admin panel</b>", reply_markup=admin_kb(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "adm_bump_ver")
+async def adm_bump_ver(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        return
+    bump_build_version()
+    save_db(db)
+    await call.answer("App versiyasi yangilandi!", show_alert=True)
+    await call.message.answer(f"🔄 Yangi URL: <code>{get_webapp_url()}</code>", parse_mode="HTML", reply_markup=start_kb())
 
 
 # --- CHEKNI TASDIQLASH / BEKOR QILISH ---
@@ -290,6 +337,7 @@ async def got_b1(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id): return
     url = await save_tg_photo(message, MEDIA_DIR / "banners" / "banner_1.jpg")
     db["app_config"]["banners"][0] = f"{url}?v={int(time.time())}"
+    bump_build_version()
     save_db(db)
     await state.set_state(AdminStates.banner_2)
     await message.answer("✅ 1-banner saqlandi. Endi <b>2-banner</b> rasmini yuboring:", parse_mode="HTML")
@@ -299,6 +347,7 @@ async def got_b2(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id): return
     url = await save_tg_photo(message, MEDIA_DIR / "banners" / "banner_2.jpg")
     db["app_config"]["banners"][1] = f"{url}?v={int(time.time())}"
+    bump_build_version()
     save_db(db)
     await state.set_state(AdminStates.banner_3)
     await message.answer("✅ 2-banner saqlandi. Endi <b>3-banner</b> rasmini yuboring:", parse_mode="HTML")
@@ -308,6 +357,7 @@ async def got_b3(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id): return
     url = await save_tg_photo(message, MEDIA_DIR / "banners" / "banner_3.jpg")
     db["app_config"]["banners"][2] = f"{url}?v={int(time.time())}"
+    bump_build_version()
     save_db(db)
     await state.clear()
     await message.answer("✅ Barcha 3 ta banner yangilandi!", reply_markup=admin_kb())
@@ -345,6 +395,7 @@ async def got_card(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id): return
     url = await save_tg_photo(message, MEDIA_DIR / "payments" / "card.jpg")
     db["app_config"]["payment_images"]["card"] = f"{url}?v={int(time.time())}"
+    bump_build_version()
     save_db(db)
     await state.set_state(AdminStates.payment_atm)
     await message.answer("✅ Karta rasmi saqlandi. Endi <b>Bankomat</b> rasmini yuboring:", parse_mode="HTML")
@@ -354,6 +405,7 @@ async def got_atm(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id): return
     url = await save_tg_photo(message, MEDIA_DIR / "payments" / "atm.jpg")
     db["app_config"]["payment_images"]["atm"] = f"{url}?v={int(time.time())}"
+    bump_build_version()
     save_db(db)
     await state.clear()
     await message.answer("✅ Balans rasmlari saqlandi!", reply_markup=admin_kb())
@@ -402,6 +454,21 @@ async def got_api_usd(message: Message, state: FSMContext):
     await message.answer(f"✅ API balansi: <b>${db['api']['balance_usd']:.2f}</b>", parse_mode="HTML", reply_markup=admin_kb())
 
 
+async def deduct_api_balance(cost_usd: float) -> None:
+    api = db["api"]
+    api["balance_usd"] = round(max(0.0, api["balance_usd"] - cost_usd), 4)
+    if api["balance_usd"] < api["alert_threshold_usd"] and not api["alert_sent"]:
+        api["alert_sent"] = True
+        save_db(db)
+        await bot.send_message(
+            ADMIN_ID,
+            f"⚠️ <b>API balansi kam qoldi!</b>\nQolgan mablag‘: <b>${api['balance_usd']:.2f}</b> (1$ dan kam).",
+            parse_mode="HTML",
+        )
+    else:
+        save_db(db)
+
+
 # --- 5. O'YINLAR ---
 @router.callback_query(F.data == "adm_games")
 async def adm_games(call: CallbackQuery):
@@ -420,6 +487,7 @@ async def game_del(call: CallbackQuery):
     idx = int(call.data.split("_")[-1])
     if 0 <= idx < len(db["app_config"]["games"]):
         db["app_config"]["games"].pop(idx)
+        bump_build_version()
         save_db(db)
     await adm_games(call)
 
@@ -476,10 +544,14 @@ async def got_g_packs(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     db["app_config"]["games"].append({
-        "name": data["game_name"], "badge": data["currency_name"],
-        "image": data["game_image"], "currency_image": data["currency_image"],
-        "rating": "5", "packages": packs,
+        "name": data["game_name"],
+        "badge": data["currency_name"],
+        "image": data["game_image"],
+        "currency_image": data["currency_image"],
+        "rating": "5",
+        "packages": packs,
     })
+    bump_build_version()
     save_db(db)
     await state.clear()
     await message.answer(f"✅ <b>{data['game_name']}</b> qo‘shildi!", parse_mode="HTML", reply_markup=admin_kb())
@@ -502,6 +574,7 @@ async def got_music(message: Message, state: FSMContext):
     dest = MEDIA_DIR / "music" / f"bg_music{ext}"
     await bot.download_file(file.file_path, destination=dest)
     db["app_config"]["music"] = {"url": f"/media/music/{dest.name}?v={int(time.time())}", "volume": 0.5}
+    bump_build_version()
     save_db(db)
     await state.clear()
     await message.answer("✅ Musiqa yuklandi!", reply_markup=admin_kb())
@@ -542,7 +615,8 @@ async def adm_stats(call: CallbackQuery):
     await call.message.answer(
         f"📊 <b>STATISTIKA</b>\n👥 Jami: <b>{len(users)}</b>\n🟢 Jonli (24s): <b>{live}</b>\n"
         f"🚪 Bugun kirganlar: <b>{entered}</b>\n🛒 Buyurtmalar: <b>{len(db['orders'])}</b>",
-        parse_mode="HTML", reply_markup=admin_kb(),
+        parse_mode="HTML",
+        reply_markup=admin_kb(),
     )
     await call.answer()
 
@@ -574,6 +648,7 @@ async def got_bg_photo(message: Message, state: FSMContext):
     await save_tg_photo(message, raw)
     url = apply_blur_30(raw, blurred)
     db["app_config"]["background"] = {"type": "image", "url": f"{url}?v={int(time.time())}"}
+    bump_build_version()
     save_db(db)
     await state.clear()
     await message.answer("✅ Orqa fon (blur) saqlandi!", reply_markup=admin_kb())
@@ -593,6 +668,7 @@ async def got_bg_video(message: Message, state: FSMContext):
     dest = MEDIA_DIR / "bg" / "bg_loop.mp4"
     await bot.download_file(file.file_path, destination=dest)
     db["app_config"]["background"] = {"type": "video", "url": f"/media/bg/bg_loop.mp4?v={int(time.time())}"}
+    bump_build_version()
     save_db(db)
     await state.clear()
     await message.answer("✅ Orqa fon video saqlandi!", reply_markup=admin_kb())
@@ -626,8 +702,7 @@ async def adm_promos(call: CallbackQuery, state: FSMContext):
     plist = "\n".join(f"• <code>{k}</code> — {v['reward_uzs']:,} so‘m ({len(v['used_by'])} ta)".replace(",", " ") for k, v in promos.items()) or "Hali yo‘q"
     await state.set_state(AdminStates.promo_add)
     await call.message.answer(
-        f"🎟 <b>PROMOKODLAR</b>\n{plist}\n\n"
-        f"Yangi promokod qo‘shish uchun yuboring:\n<code>SALOM = 5000</code>",
+        f"🎟 <b>PROMOKODLAR</b>\n{plist}\n\nYangi promokod qo‘shish:\n<code>SALOM = 5000</code>",
         parse_mode="HTML",
     )
     await call.answer()
@@ -678,27 +753,39 @@ async def adm_back(call: CallbackQuery, state: FSMContext):
 # =========================================================
 # REST API (aiohttp)
 # =========================================================
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
 async def serve_index(request: web.Request):
-    p = BASE_DIR / "index.html"
-    if not p.exists():
-        return web.Response(status=404, text="index.html topilmadi")
-    return web.FileResponse(p)
+    if not INDEX_FILE.exists():
+        return web.Response(status=404, text="index.html topilmadi", headers=NO_CACHE_HEADERS)
+    html = INDEX_FILE.read_text(encoding="utf-8")
+    ver = db["app_config"].get("build_version") or str(int(time.time()))
+    html = html.replace("</head>", f'<meta name="app-build" content="{ver}" /></head>', 1)
+    return web.Response(text=html, content_type="text/html", charset="utf-8", headers=NO_CACHE_HEADERS)
 
 
 async def api_config(request: web.Request):
-    return web.json_response(db["app_config"], headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
+    return web.json_response(db["app_config"], headers={**NO_CACHE_HEADERS, "Access-Control-Allow-Origin": "*"})
 
 
 async def api_user(request: web.Request):
     uid = int(request.match_info["uid"])
     u = get_or_create_user(uid)
     user_orders = [o for o in db["orders"] if o.get("user_id") == uid]
-    return web.json_response({
-        "id": uid,
-        "balance": u.get("balance", 0),
-        "donated_total": u.get("donated_total", 0),
-        "orders": user_orders[-30:][::-1],
-    }, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
+    return web.json_response(
+        {
+            "id": uid,
+            "balance": u.get("balance", 0),
+            "donated_total": u.get("donated_total", 0),
+            "orders": user_orders[-30:][::-1],
+        },
+        headers={**NO_CACHE_HEADERS, "Access-Control-Allow-Origin": "*"},
+    )
 
 
 async def api_topup_request(request: web.Request):
@@ -726,8 +813,12 @@ async def api_topup_request(request: web.Request):
     req_id = f"{uid}_{int(time.time())}"
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
     db["pending_topups"][req_id] = {
-        "user_id": uid, "full_name": full_name, "username": username,
-        "amount_uzs": amount_uzs, "method": method, "ts": int(time.time()),
+        "user_id": uid,
+        "full_name": full_name,
+        "username": username,
+        "amount_uzs": amount_uzs,
+        "method": method,
+        "ts": int(time.time()),
     }
     save_db(db)
 
@@ -742,10 +833,14 @@ async def api_topup_request(request: web.Request):
         f"🕒 <b>Vaqt:</b> {now_str}"
     ).replace(",", " ")
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"topup_ok_{req_id}"),
-        InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"topup_no_{req_id}"),
-    ]])
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"topup_ok_{req_id}"),
+                InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"topup_no_{req_id}"),
+            ]
+        ]
+    )
 
     if receipt_bytes:
         await bot.send_photo(ADMIN_ID, BufferedInputFile(receipt_bytes, filename=receipt_name), caption=caption, reply_markup=kb, parse_mode="HTML")
@@ -777,6 +872,7 @@ async def api_record_order(request: web.Request):
     data = await request.json()
     uid = int(data.get("user_id", 0))
     amount_uzs = int(data.get("amount_uzs", 0))
+    cost_usd = float(data.get("api_cost_usd", 0.0))
     user = get_or_create_user(uid)
     if user.get("balance", 0) < amount_uzs:
         return web.json_response({"ok": False, "error": "Balans yetarli emas"}, status=400)
@@ -793,11 +889,17 @@ async def api_record_order(request: web.Request):
         "ts": int(time.time()),
     }
     db["orders"].append(order)
-    save_db(db)
+    if cost_usd > 0:
+        await deduct_api_balance(cost_usd)
+    else:
+        save_db(db)
     return web.json_response({"ok": True, "balance": user["balance"]}, headers={"Access-Control-Allow-Origin": "*"})
 
 
 async def main():
+    bump_build_version()
+    save_db(db)
+
     app = web.Application(client_max_size=25 * 1024 * 1024)
     app.router.add_get("/", serve_index)
     app.router.add_get("/index.html", serve_index)
